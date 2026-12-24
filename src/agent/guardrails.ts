@@ -197,6 +197,17 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         409
       );
     }
+
+    if (
+      state.activeSpendCap != null &&
+      preview.totalAmount > state.activeSpendCap
+    ) {
+      throw new DomainError(
+        "SPEND_CAP_EXCEEDED",
+        `Order total ₹${preview.totalAmount} exceeds your maximum budget ₹${state.activeSpendCap}. Do not place this order; select a cheaper dish or ask the user before changing constraints.`,
+        422
+      );
+    }
   }
 }
 

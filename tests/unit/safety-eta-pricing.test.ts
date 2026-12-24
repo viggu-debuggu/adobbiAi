@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { normalizeAllergenList, normalizeAllergenName } from "@twiggy/shared";
 import { calculateDeliveryETA, haversineDistanceKm } from "@/lib/eta";
-import { calculateCartTotal } from "@/lib/pricing";
+import {
+  calculateCartTotal,
+  calculateMaxAffordableSubtotal,
+  calculateMaxAffordableUnitPrice,
+} from "@/lib/pricing";
 import {
   validateAllergens,
   validateBudget,
@@ -145,5 +149,38 @@ describe("Backend safety guardrails, ETA & pricing", () => {
       total: 630,
       itemCount: 2,
     });
+  });
+
+  it("computes exact affordable subtotals and unit prices inclusive of 5% GST and ₹40/free delivery thresholds", () => {
+    // Intent #1 ₹300 budget: ₹248 subtotal + ₹12 tax + ₹40 delivery = ₹300; ₹249 exceeds ₹300
+    expect(calculateMaxAffordableSubtotal(300)).toBe(248);
+    expect(calculateCartTotal([{ unitPrice: 248, quantity: 1 }]).total).toBe(300);
+    expect(calculateCartTotal([{ unitPrice: 249, quantity: 1 }]).total).toBe(301);
+
+    // Just below budget boundary (₹247 -> ₹299)
+    expect(calculateCartTotal([{ unitPrice: 247, quantity: 1 }]).total).toBe(299);
+
+    // Multi-quantity unit pricing under ₹300 total
+    expect(calculateMaxAffordableUnitPrice(300, 2)).toBe(124);
+    expect(calculateCartTotal([{ unitPrice: 124, quantity: 2 }]).total).toBe(300);
+    expect(calculateMaxAffordableUnitPrice(300, 3)).toBe(82);
+    expect(calculateCartTotal([{ unitPrice: 82, quantity: 3 }]).total).toBe(298);
+    expect(calculateCartTotal([{ unitPrice: 83, quantity: 3 }]).total).toBe(301);
+
+    // Accounting for existing cart subtotal
+    expect(calculateMaxAffordableUnitPrice(300, 1, 150)).toBe(98);
+    expect(calculateCartTotal([{ unitPrice: 248, quantity: 1 }]).total).toBe(300);
+
+    // Free delivery threshold at ₹500 subtotal (₹499 pays ₹40 delivery -> ₹564; ₹500 pays ₹0 -> ₹525)
+    expect(calculateCartTotal([{ unitPrice: 499, quantity: 1 }]).deliveryFee).toBe(40);
+    expect(calculateCartTotal([{ unitPrice: 499, quantity: 1 }]).total).toBe(564);
+    expect(calculateCartTotal([{ unitPrice: 500, quantity: 1 }]).deliveryFee).toBe(0);
+    expect(calculateCartTotal([{ unitPrice: 500, quantity: 1 }]).total).toBe(525);
+    expect(calculateMaxAffordableSubtotal(520)).toBe(457);
+    expect(calculateMaxAffordableSubtotal(525)).toBe(500);
+    expect(calculateMaxAffordableSubtotal(563)).toBe(536);
+
+    // Tight budget below minimum deliverable order (₹40 delivery alone leaves ₹0 subtotal)
+    expect(calculateMaxAffordableSubtotal(40)).toBe(0);
   });
 });

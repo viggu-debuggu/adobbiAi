@@ -51,7 +51,10 @@ Executed live with real `gemini-3.5-flash-lite`, real `/api/eval/token` provisio
    - Raised bounded `MAX_TOOL_LOOP_ITERATIONS` from `8` to `12` in `src/agent/genie-agent.ts`.
    - Updated `src/agent/system-prompt.ts` for targeted ingredient fallback (`preview_order` with closest safe matching Pune veg Paneer dish) while preserving diet, allergen, unknown-allergen, and ₹2,000+ double-confirmation enforcement.
 3. **Retest verification**: Isolated live Gemini Intent #5 retest passed (`1/1`, `8` tools, `22,943 ms`, `₹3,003` for `Kadai Paneer × 10` at `Masala Kitchen 17`, `HIGH_VALUE_CONFIRMATION_REQUIRED` enforced), and the subsequent full 40-intent run passed Intent #5 along with Intents `#2`–`#40` (`39/40`).
-4. **Post-run Intent #1 spend-cap fix & quota blocker**: `src/agent/system-prompt.ts` was further refined so user spend caps (`under ₹X`) account for 5% tax + ₹30 delivery (`max_price <= Math.floor((budget - 30) / 1.05)`) and verify `preview_order.final_amount <= budget`. Local `typecheck` and all `32/32` tests pass after this edit, but live Gemini re-testing hit the Free Tier `500` requests/day quota (`429 RESOURCE_EXHAUSTED`, retry in ~2h28m), so live `40/40` verification of that latest prompt adjustment remains pending quota reset or a higher-tier key.
+4. **Intent #1 Inclusive Budget Enforcement (`src/lib/pricing.ts`, `commerce-service.ts`, `tool-executor.ts`, `guardrails.ts`, `conversation-memory.ts`, `system-prompt.ts`)**:
+   - **Budget Contract Verified**: In `data/intents.json` + `evals/assertions.ts`, `max_total: 300` validates the complete payable amount (`order.totalAmount` = item subtotal + `5%` GST + `₹40` delivery fee below `₹500`, or `₹0` at/above `₹500`). An earlier prompt note had misstated `₹30` delivery, allowing a `₹272` dish (`272 + 14 + 40 = ₹326`) past `₹300`.
+   - **Code-Enforced Calculations & Guardrails**: Added `calculateMaxAffordableSubtotal` (`₹300 -> ₹248`, `₹350 -> ₹295`, `₹520 -> ₹457`, `₹525 -> ₹500`) and `calculateMaxAffordableUnitPrice` in `src/lib/pricing.ts` handling both delivery regimes cleanly; added `checkCartSpendCapForUser` in `src/lib/commerce-service.ts` to block over-cap `add_to_cart` mutations (`SPEND_CAP_EXCEEDED`, zero cart corruption) while preserving all diet/allergen/closed-restaurant checks; guarded `preview_order` and `place_order` against `activeSpendCap` in `tool-executor.ts` and `guardrails.ts`; scoped `activeSpendCap` cleanly across explicit confirmation turns in `conversation-memory.ts` (allowing follow-up quantity expansions when no spend cap is restated); and annotated `search_restaurants` / `get_menu` outputs with `budget_context` and `fits_budget`.
+   - **Live Retest Status**: **Not re-run against live Gemini** because the `gemini-3.5-flash-lite` Free Tier `500` requests/day quota was already exhausted earlier (`429 RESOURCE_EXHAUSTED`, `retryDelay: 8884s`). Live `40/40` verification remains pending quota reset or a higher-tier key.
 
 ### Recorded Per-Intent Results (`evals/results/latest.json` — Post-Intent-#5 Fix Run)
 
@@ -115,7 +118,7 @@ Verified across `vitest` integration suites (`commerce-api.test.ts`, `mcp-server
 ## 5. Final Technical Verification Output
 
 - **`npm run typecheck`**: Passed across root, `@twiggy/shared`, and `@twiggy/mcp`.
-- **`npm test`** (isolated `twiggy_genie_test` DB): **9 test files, 32/32 tests passed**.
+- **`npm test`** (isolated `twiggy_genie_test` DB): **9 test files, 34/34 tests passed** (including deterministic pricing tests for `₹300` tax/delivery max `₹248`, multi-quantity `unitPrice`, `₹500` free-delivery threshold boundary, just-below `₹299`, just-above `₹301`/`₹326`, `place_order` over-cap block, and DB-backed agent `SPEND_CAP_EXCEEDED` / empty-cart tight-budget refusal).
 - **`npm run build`**: Passed (`23` routes compiled).
 - **`npm run db:verify`**: Passed (`120` restaurants, `3,000` dishes, `882` duplicate dish names preserved).
 - **Live HTTP Security Audit (`verify-phase6-audit.ts`)**: `signupA: 201`, `profileUpdate: 200`, `convCreate: 201`, `convCrossUser: 403`, `invalidBearer: 401`, `allergenReject: 422`, `dietReject: 422`, `closedReject: 409`, `preview: 200`, `placeOrder: 201`, `replayReject: 409`, `trackOwner: 200`, `crossUserOrder: 403`.
@@ -124,12 +127,12 @@ Verified across `vitest` integration suites (`commerce-api.test.ts`, `mcp-server
 
 ## 6. Known Limitations & Submission Checklist
 
-1. **Intent #1 Spend-Cap & Free Tier Quota Block**: After resolving **Intent #5** (which now passes cleanly in both isolated tests and the 40-intent suite, cutting total tool calls from `173` -> `150`), the follow-up full run hit `Order total ₹326 exceeds max_total ₹300` on **Intent #1** (`39/40` = `97.5%`). `src/agent/system-prompt.ts` was updated with explicit `max_price` headroom and `preview_order.final_amount` verification; local `typecheck` and all `32/32` unit/integration tests pass after this change, while live Gemini re-verification hit the Free Tier `500` requests/day cap (`429 RESOURCE_EXHAUSTED`, retry in ~2h28m).
-2. **Gemini Free Tier Rate Limit**: Currently throttled cleanly for `npm run eval` (15 RPM / 500 RPD quota); production or unrestricted re-evals should use a Tier 1+ key or rerun `npm run eval` once the daily Free Tier quota resets.
-3. **Git Status**: Local Git repository initialized cleanly on `main` (`.env`, `.env.*`, `evals/results/`, `node_modules/`, and `.next/` verified excluded by `.gitignore`) with remote `origin` configured without pushing or auto-deploying.
+1. **Live Gemini Re-Verification Pending Quota Reset**: The latest verified full live run stands at **`39/40` (`97.5%`)** on `gemini-3.5-flash-lite` (with **Intent #5** resolved and passing, total tool calls reduced `173` -> `150`, and **Intent #1** failing at `₹326 > ₹300`). Following that run, full backend/agent inclusive-budget enforcement and `34/34` deterministic tests were implemented and verified passing, while live Gemini re-testing was intentionally withheld because Google Free Tier (`500` requests/day) remained in `429 RESOURCE_EXHAUSTED` (`retryDelay: 8884s`). **`40/40` is NOT claimed** until a full live `npm run eval` run passes after quota reset.
+2. **Gemini Free Tier Rate Limit**: Currently throttled for `npm run eval` (`15` RPM / `500` RPD Free Tier quota); production or unrestricted re-evals should use a Tier 1+ key or rerun `npm run eval` once the daily quota resets.
+3. **Git Status**: Base commit `f63e8fe` on `main` is preserved untouched, `.env` / `.env.*` (`!.env.example`) / `evals/results/` remain excluded by `.gitignore`, and the final inclusive-budget fix is recorded in a separate clean commit on `main` with `origin` configured and **not** pushed automatically.
 
 ### Submission Checklist
 - [x] `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `README.md`, and `PHASE1_REPORT.md`–`PHASE6_REPORT.md` complete
 - [x] `.env.example` sanitized and `.gitignore` ignores `.env*` (`!.env.example`) & `evals/results/`
-- [x] Live Gemini smoke tests (`10/10`) & live 40-intent evaluation (`39/40` = `97.5%`, Intent #5 resolved, `0` diet/allergen/unconfirmed/injection violations) recorded in `evals/results/latest.json`
-- [x] Clean local Git commit created with zero secrets staged; ready for user review before push/deployment (`git push -u origin main`)
+- [x] Deterministic budget math, DB-enforced spend caps, and **34/34** tests passing (`typecheck`, `test`, `build`, `db:verify` verified)
+- [ ] Re-run live `npm run eval` once `gemini-3.5-flash-lite` Free Tier quota resets (`retryDelay` ~2.5h) to confirm `40/40`, then push when approved (`git push -u origin main`)

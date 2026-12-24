@@ -15,6 +15,7 @@ export interface ConversationAgentState {
   pendingPreview: PreviewState | null;
   observedDishIds: string[];
   lastRestaurantId: string | null;
+  activeSpendCap?: number | null;
 }
 
 export interface ToolTraceEntry {

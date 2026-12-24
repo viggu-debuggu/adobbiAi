@@ -102,5 +102,32 @@ describe("Phase 4 Agent NLU, Confirmation Classification & Guardrails", () => {
         observedDishIdsThisOrPriorTurns: new Set(["D0001"]),
       })
     ).toThrow(/preview_order/i);
+
+    const overCapState: ConversationAgentState = {
+      pendingPreview: {
+        confirmationId: "CNF-OVERCAP",
+        totalAmount: 326,
+        requiresDoubleCheck: false,
+        highValuePrompted: false,
+        highValueConfirmed: true,
+        confirmationTurnCount: 1,
+        createdAtTurnIndex: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      observedDishIds: ["D1815"],
+      lastRestaurantId: "R073",
+      activeSpendCap: 300,
+    };
+
+    expect(() =>
+      enforceAgentToolGuardrails({
+        toolName: "place_order",
+        args: { confirmation_id: "CNF-OVERCAP" },
+        latestUserMessage: "Yes, place the order",
+        state: overCapState,
+        currentTurnIndex: 2,
+        observedDishIdsThisOrPriorTurns: new Set(["D1815"]),
+      })
+    ).toThrow(/exceeds your maximum budget/i);
   });
 });

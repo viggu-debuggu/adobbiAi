@@ -807,4 +807,128 @@ describe("Phase 4 Genie AI Agent & Chat API Integration Suite", () => {
     },
     30000
   );
+
+  it("enforces inclusive ₹300 budget across tax, ₹40 delivery, multi-quantity & no-option refusal in DB", async () => {
+    const { userId } = await provisionEvalUser({
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Bengaluru",
+    });
+
+    const [overCapDish, affordableDish] = await Promise.all([
+      prisma.dish.findFirst({
+        where: {
+          restaurant: { city: "Bengaluru", isOpen: true },
+          vegType: "veg",
+          price: { gte: 250, lte: 300 },
+          NOT: { allergens: { has: "peanut" } },
+        },
+        orderBy: { price: "asc" },
+      }),
+      prisma.dish.findFirst({
+        where: {
+          restaurant: { city: "Bengaluru", isOpen: true },
+          vegType: "veg",
+          price: { gte: 130, lte: 248 },
+          NOT: { allergens: { has: "peanut" } },
+        },
+        orderBy: { price: "desc" },
+      }),
+    ]);
+
+    expect(overCapDish).not.toBeNull();
+    expect(affordableDish).not.toBeNull();
+
+    // Case A: Attempting ₹250-₹300 dish (total >= ₹303 > ₹300) fails SPEND_CAP_EXCEEDED without mutating cart,
+    // and multi-quantity exceeding ₹300 on the ₹130-₹248 dish also fails before persisting, then 1x affordable dish succeeds.
+    const t1 = await runGenieAgentTurn({
+      userId,
+      message: "order something veg under 300 in Bengaluru",
+      modelClient: createScriptedModelClient([
+        () => modelFcTurn("get_menu", { restaurant_id: overCapDish!.restaurantId }),
+        () =>
+          modelFcTurn("add_to_cart", {
+            dish_id: overCapDish!.id,
+            quantity: 1,
+          }),
+        () => modelFcTurn("get_menu", { restaurant_id: affordableDish!.restaurantId }),
+        () =>
+          modelFcTurn("add_to_cart", {
+            dish_id: affordableDish!.id,
+            quantity: 3,
+          }),
+        () =>
+          modelFcTurn("add_to_cart", {
+            dish_id: affordableDish!.id,
+            quantity: 1,
+          }),
+        () => modelFcTurn("preview_order", {}),
+        (input) => {
+          const previewJson = JSON.stringify(input.contents);
+          expect(previewJson).toContain("SPEND_CAP_EXCEEDED");
+          return modelTextTurn(
+            `Preview ready for ${affordableDish!.name} within your ₹300 inclusive budget.`
+          );
+        },
+      ]),
+    });
+
+    const overCapErrors = t1.toolTrace.filter(
+      (t) => t.errorCode === "SPEND_CAP_EXCEEDED"
+    );
+    expect(overCapErrors.length).toBe(2);
+    expect(t1.confirmationState).not.toBeNull();
+    expect(t1.confirmationState!.totalAmount).toBeLessThanOrEqual(300);
+
+    // Turn 2 preserves activeSpendCap=300 and allows placing the verified <= ₹300 order
+    const t2 = await runGenieAgentTurn({
+      userId,
+      conversationId: t1.conversationId,
+      message: "Yes, place the order.",
+      modelClient: createScriptedModelClient([
+        () =>
+          modelFcTurn("place_order", {
+            confirmation_id: t1.confirmationState!.confirmationId,
+          }),
+        () => modelTextTurn("Order placed within budget!"),
+      ]),
+    });
+    expect(t2.toolTrace.some((t) => t.tool === "place_order" && t.ok)).toBe(true);
+
+    // Case B: Impossible tight budget (₹40 total < ₹40 delivery fee) blocks add_to_cart and leaves cart empty
+    const { userId: userTightId } = await provisionEvalUser({
+      diet: "veg",
+      allergens: ["peanut"],
+      city: "Bengaluru",
+    });
+
+    const tNoFit = await runGenieAgentTurn({
+      userId: userTightId,
+      message: "order food under 40 in Bengaluru",
+      modelClient: createScriptedModelClient([
+        () => modelFcTurn("get_menu", { restaurant_id: affordableDish!.restaurantId }),
+        () =>
+          modelFcTurn("add_to_cart", {
+            dish_id: affordableDish!.id,
+            quantity: 1,
+          }),
+        () =>
+          modelTextTurn(
+            "No matching veg dish fits a ₹40 total budget after 5% GST and ₹40 delivery. Would you like to increase your budget?"
+          ),
+      ]),
+    });
+
+    expect(tNoFit.toolTrace.some((t) => t.errorCode === "SPEND_CAP_EXCEEDED")).toBe(
+      true
+    );
+    expect(tNoFit.reply).toContain("?");
+    expect(tNoFit.confirmationState).toBeNull();
+
+    const tightCart = await prisma.cart.findUnique({
+      where: { userId: userTightId },
+      include: { items: true },
+    });
+    expect(tightCart?.items ?? []).toHaveLength(0);
+  });
 });

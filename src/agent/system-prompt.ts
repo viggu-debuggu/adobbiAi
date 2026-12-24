@@ -1,4 +1,8 @@
 import type { AuthenticatedUser } from "@/lib/auth";
+import {
+  calculateMaxAffordableSubtotal,
+  PRICING_CONSTANTS,
+} from "@/lib/pricing";
 import type { ExtractedIntentSignals } from "./intent-parser";
 import type { ConversationAgentState } from "./types";
 
@@ -19,16 +23,13 @@ export function buildGenieSystemPrompt(params: {
     ? `Active Preview: confirmation_id=${state.pendingPreview.confirmationId}, total=₹${state.pendingPreview.totalAmount}, highValueDoubleCheckRequired=${state.pendingPreview.requiresDoubleCheck}, highValueConfirmed=${state.pendingPreview.highValueConfirmed}, expiresAt=${state.pendingPreview.expiresAt}`
     : "Active Preview: NONE";
 
+  const activeCap = signals.maxBudget ?? state.activeSpendCap ?? null;
   const maxDishForBudget =
-    signals.maxBudget != null
-      ? signals.maxBudget >= 500
-        ? Math.floor(signals.maxBudget / 1.05)
-        : Math.max(0, Math.floor((signals.maxBudget - 30) / 1.05))
-      : null;
+    activeCap != null ? calculateMaxAffordableSubtotal(activeCap) : null;
 
   const budgetCue =
-    signals.maxBudget != null && maxDishForBudget != null
-      ? `\n- Spend cap (total incl. 5% tax + ₹30 delivery if subtotal < ₹500): ₹${signals.maxBudget} -> pass max_price <= ${maxDishForBudget} to search_restaurants and verify preview_order final_amount <= ₹${signals.maxBudget}`
+    activeCap != null && maxDishForBudget != null
+      ? `\n- Hard spend cap (total incl. ${Math.round(PRICING_CONSTANTS.gstRate * 100)}% GST + ₹${PRICING_CONSTANTS.standardDeliveryFee} delivery under ₹${PRICING_CONSTANTS.freeDeliveryThreshold}): ₹${activeCap} -> pass max_price <= ${maxDishForBudget} to search_restaurants/get_menu and verify preview_order final_amount <= ₹${activeCap}. If no matching dish costs <= ₹${maxDishForBudget}, explain clearly and ask the user before changing constraints.`
       : "";
 
   return [

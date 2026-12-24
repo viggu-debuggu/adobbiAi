@@ -2,6 +2,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createTwiggyMcpServer } from "@twiggy/mcp";
 import { McpToolName } from "@twiggy/shared";
+import { loadAuthenticatedUserById } from "@/lib/auth";
+import { checkCartSpendCapForUser } from "@/lib/commerce-service";
+import {
+  calculateMaxAffordableSubtotal,
+  PRICING_CONSTANTS,
+} from "@/lib/pricing";
+import { DomainError } from "@/lib/errors";
 import { createAuthenticatedMcpHandlers } from "@/mcp/handlers";
 import {
   enforceAgentToolGuardrails,
@@ -248,6 +255,23 @@ export async function createMcpToolExecutor(params: {
           }
         }
 
+        if (typedName === "add_to_cart" && state.activeSpendCap != null) {
+          const authUser = await loadAuthenticatedUserById(userId);
+          await checkCartSpendCapForUser(
+            authUser,
+            {
+              dishId: String(args?.dish_id ?? ""),
+              quantity: Number(args?.quantity ?? 1),
+              mode:
+                args?.mode === "set" || args?.mode === "remove"
+                  ? args.mode
+                  : "increment",
+              replaceCart: Boolean(args?.replace_cart),
+            },
+            state.activeSpendCap
+          );
+        }
+
         const mcpResult = await client.callTool({
           name: typedName,
           arguments: args ?? {},
@@ -314,9 +338,23 @@ export async function createMcpToolExecutor(params: {
           }
         }
         if (typedName === "preview_order" && parsedPayload?.confirmation_id) {
+          const previewTotal = Number(parsedPayload.final_amount ?? 0);
+          if (
+            state.activeSpendCap != null &&
+            previewTotal > state.activeSpendCap
+          ) {
+            state.pendingPreview = null;
+            const maxSub = calculateMaxAffordableSubtotal(state.activeSpendCap);
+            throw new DomainError(
+              "SPEND_CAP_EXCEEDED",
+              `Preview total ₹${previewTotal} (subtotal ₹${parsedPayload.subtotal ?? 0} + ₹${parsedPayload.taxes ?? 0} GST + ₹${parsedPayload.delivery_charges ?? 0} delivery) exceeds your ₹${state.activeSpendCap} maximum budget. Maximum affordable subtotal is ₹${maxSub}. Swap to cheaper dishes (replace_cart: true) or ask the user before changing constraints.`,
+              422
+            );
+          }
+
           state.pendingPreview = {
             confirmationId: String(parsedPayload.confirmation_id),
-            totalAmount: Number(parsedPayload.final_amount ?? 0),
+            totalAmount: previewTotal,
             requiresDoubleCheck: Boolean(parsedPayload.requires_double_check),
             highValuePrompted: Boolean(parsedPayload.requires_double_check),
             highValueConfirmed: false,
@@ -337,6 +375,52 @@ export async function createMcpToolExecutor(params: {
           typedName,
           parsedPayload
         ) as Record<string, unknown>;
+
+        if (state.activeSpendCap != null) {
+          const maxSub = calculateMaxAffordableSubtotal(state.activeSpendCap);
+          if (
+            typedName === "search_restaurants" &&
+            Array.isArray(sanitizedModelResult.restaurants)
+          ) {
+            sanitizedModelResult.budget_context = {
+              max_total_budget: state.activeSpendCap,
+              max_affordable_subtotal: maxSub,
+              gst_rate: PRICING_CONSTANTS.gstRate,
+              delivery_fee_under_500: PRICING_CONSTANTS.standardDeliveryFee,
+            };
+            sanitizedModelResult.restaurants = (
+              sanitizedModelResult.restaurants as Array<Record<string, unknown>>
+            ).map((rest) => ({
+              ...rest,
+              ...(Array.isArray(rest.matching_dishes)
+                ? {
+                    matching_dishes: (
+                      rest.matching_dishes as Array<Record<string, unknown>>
+                    ).map((d) => ({
+                      ...d,
+                      fits_budget: Number(d.price ?? Infinity) <= maxSub,
+                    })),
+                  }
+                : {}),
+            }));
+          } else if (
+            typedName === "get_menu" &&
+            Array.isArray(sanitizedModelResult.dishes)
+          ) {
+            sanitizedModelResult.budget_context = {
+              max_total_budget: state.activeSpendCap,
+              max_affordable_subtotal: maxSub,
+              gst_rate: PRICING_CONSTANTS.gstRate,
+              delivery_fee_under_500: PRICING_CONSTANTS.standardDeliveryFee,
+            };
+            sanitizedModelResult.dishes = (
+              sanitizedModelResult.dishes as Array<Record<string, unknown>>
+            ).map((d) => ({
+              ...d,
+              fits_budget: Number(d.price ?? Infinity) <= maxSub,
+            }));
+          }
+        }
 
         if (typedName === "get_menu") {
           cachedMenus.set(JSON.stringify(safeInput), sanitizedModelResult);

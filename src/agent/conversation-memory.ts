@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/db";
 import { DomainError } from "@/lib/errors";
-import { isExplicitOrderConfirmation } from "./intent-parser";
+import {
+  extractIntentSignals,
+  isExplicitOrderConfirmation,
+} from "./intent-parser";
 import type {
   ConversationAgentState,
   ModelUsageSummary,
@@ -113,6 +116,7 @@ export function restoreAgentStateFromMessages(
     pendingPreview: null,
     observedDishIds: [],
     lastRestaurantId: null,
+    activeSpendCap: null,
   };
 
   let turnCount = 0;
@@ -132,9 +136,18 @@ export function restoreAgentStateFromMessages(
             ? [...saved.observedDishIds]
             : [],
           lastRestaurantId: saved.lastRestaurantId ?? null,
+          activeSpendCap:
+            typeof saved.activeSpendCap === "number" ? saved.activeSpendCap : null,
         };
       }
     }
+  }
+
+  const latestSignals = extractIntentSignals(latestUserMessage);
+  if (latestSignals.maxBudget != null) {
+    state.activeSpendCap = latestSignals.maxBudget;
+  } else if (!isExplicitOrderConfirmation(latestUserMessage)) {
+    state.activeSpendCap = null;
   }
 
   const currentTurnIndex = turnCount + 1;

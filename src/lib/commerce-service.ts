@@ -19,7 +19,11 @@ import {
 import { prisma } from "./db";
 import { DomainError } from "./errors";
 import { calculateDeliveryETA } from "./eta";
-import { calculateCartTotal } from "./pricing";
+import {
+  calculateCartTotal,
+  calculateMaxAffordableSubtotal,
+  calculateMaxAffordableUnitPrice,
+} from "./pricing";
 import {
   validateBudget,
   validateDiet,
@@ -678,6 +682,103 @@ export async function getUserCart(user: AuthenticatedUser) {
     etaMinutes: etaBreakdown.etaMinutes,
     etaBreakdown,
   };
+}
+
+/**
+ * Simulates an add/update/remove cart mutation against an explicit inclusive
+ * total budget cap (including 5% GST and delivery fees) without mutating DB.
+ */
+export async function checkCartSpendCapForUser(
+  user: AuthenticatedUser,
+  input: AddCartItemRequest,
+  maxTotalBudget: number
+): Promise<void> {
+  const dish = await prisma.dish.findUnique({
+    where: { id: input.dishId },
+    include: { restaurant: true },
+  });
+  if (!dish) {
+    throw new DomainError(
+      "DISH_NOT_FOUND",
+      `Dish '${input.dishId}' not found`,
+      404
+    );
+  }
+
+  const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
+  const userAllergens = user.preferences?.allergens ?? [];
+  assertValidResult(
+    validateDishSafetyForUser(dish, dish.restaurant, {
+      diet: userDiet,
+      allergens: userAllergens,
+    })
+  );
+
+  const cart = await prisma.cart.findUnique({
+    where: { userId: user.id },
+    include: { items: { include: { dish: true } } },
+  });
+
+  if (
+    !input.replaceCart &&
+    cart?.restaurantId &&
+    cart.restaurantId !== dish.restaurantId &&
+    cart.items.length > 0
+  ) {
+    throw new DomainError(
+      "CART_RESTAURANT_CONFLICT",
+      `Cart already contains items from restaurant ${cart.restaurantId}. Pass replaceCart=true to switch restaurants.`,
+      409
+    );
+  }
+
+  const baseLines =
+    input.replaceCart || !cart || cart.restaurantId !== dish.restaurantId
+      ? []
+      : cart.items.map((i) => ({
+          dishId: i.dishId,
+          unitPrice: i.dish.price,
+          quantity: i.quantity,
+        }));
+
+  const mode = input.mode ?? "increment";
+  const existingIdx = baseLines.findIndex((l) => l.dishId === dish.id);
+
+  if (mode === "remove") {
+    if (existingIdx >= 0) baseLines.splice(existingIdx, 1);
+  } else if (existingIdx >= 0) {
+    baseLines[existingIdx] = {
+      ...baseLines[existingIdx],
+      quantity:
+        mode === "set" ? input.quantity : baseLines[existingIdx].quantity + input.quantity,
+    };
+  } else {
+    baseLines.push({
+      dishId: dish.id,
+      unitPrice: dish.price,
+      quantity: input.quantity,
+    });
+  }
+
+  if (baseLines.length === 0) return;
+
+  const projectedTotals = calculateCartTotal(baseLines);
+  if (projectedTotals.total > maxTotalBudget) {
+    const otherSubtotal = baseLines
+      .filter((l) => l.dishId !== dish.id)
+      .reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+    const maxSubtotal = calculateMaxAffordableSubtotal(maxTotalBudget);
+    const maxUnitPrice = calculateMaxAffordableUnitPrice(
+      maxTotalBudget,
+      input.quantity,
+      otherSubtotal
+    );
+    throw new DomainError(
+      "SPEND_CAP_EXCEEDED",
+      `Adding "${dish.name}" (${dish.id}, ₹${dish.price} × ${input.quantity}) brings total to ₹${projectedTotals.total} (subtotal ₹${projectedTotals.subtotal} + ₹${projectedTotals.taxes} GST + ₹${projectedTotals.deliveryFee} delivery), exceeding your ₹${maxTotalBudget} maximum budget. Maximum affordable subtotal is ₹${maxSubtotal} (max ₹${maxUnitPrice} per unit for quantity ${input.quantity}). Select a cheaper dish or inform the user before changing constraints.`,
+      422
+    );
+  }
 }
 
 export async function addCartItem(
