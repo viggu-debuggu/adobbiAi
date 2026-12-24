@@ -493,8 +493,9 @@ All protected endpoints accept either an HTTP-only session cookie (`twiggy_sessi
 ## 6. MCP Architecture (Twiggy MCP Server)
 
 Built with the official `@modelcontextprotocol/sdk` (`McpServer`), Zod input schemas, and dual transport support:
-- **HTTP `/mcp` (`src/app/mcp/route.ts`)**: Streamable HTTP MCP transport authenticating `Authorization: Bearer TOKEN` (including tokens issued by `POST /api/eval/token`).
-- **Stdio transport (`src/mcp/stdio.ts`)**: For local MCP Inspector / CLI client integration.
+- **HTTP `/mcp` (`src/app/mcp/route.ts` + `src/mcp/session-store.ts`)**: Streamable HTTP MCP transport (`WebStandardStreamableHTTPServerTransport`) authenticating `Authorization: Bearer TOKEN` (including tokens issued by `POST /api/eval/token`) on every `POST`, `GET`, and `DELETE` request.
+- **Persistent Cross-Instance MCP Sessions (PostgreSQL `mcp_sessions`)**: Instead of relying solely on a process-local `globalThis` `Map`, initialized sessions persist non-sensitive handshake metadata (`id`, `userId`, `protocolVersion`, `clientName`, `clientVersion`, `capabilitiesJson`, `lastSeenAt`, `expiresAt`, `closedAt`) in PostgreSQL (zero JWTs/credentials stored). Each request verifies active DB session ownership (`403` cross-user, `404` missing/expired/closed) and refreshes sliding idle TTL (`MCP_SESSION_TTL_MINUTES`, default `30` min). Any cold instance or separate worker transparently rehydrates an official `McpServer` + `WebStandardStreamableHTTPServerTransport` bound to that `Mcp-Session-Id` from PostgreSQL while keeping a bounded local warm cache (`250` max entries) for fast single-instance reuse.
+- **Stdio transport (`packages/mcp/src/stdio.ts`)**: For local MCP Inspector / CLI client integration.
 
 ### Exact Eight Required MCP Tools
 

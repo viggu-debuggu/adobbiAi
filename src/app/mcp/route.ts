@@ -1,45 +1,22 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { createTwiggyMcpServer } from "@twiggy/mcp";
-import { verifyAccessToken, loadAuthenticatedUserById } from "@/lib/auth";
+import { loadAuthenticatedUserById, verifyAccessToken } from "@/lib/auth";
 import { DomainError } from "@/lib/errors";
 import { createAuthenticatedMcpHandlers } from "@/mcp/handlers";
+import {
+  closePersistentMcpSession,
+  createPersistentMcpSession,
+  evictWarmMcpTransportIfMatches,
+  maybePruneExpiredMcpSessions,
+  resolveMcpTransportForSession,
+  setWarmMcpTransport,
+  verifyAndTouchMcpSession,
+} from "@/mcp/session-store";
 
 export const dynamic = "force-dynamic";
-
-interface McpSessionEntry {
-  userId: string;
-  server: McpServer;
-  transport: WebStandardStreamableHTTPServerTransport;
-  lastSeenAt: number;
-}
-
-const SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
-
-const globalForMcp = globalThis as unknown as {
-  mcpSessions?: Map<string, McpSessionEntry>;
-};
-
-function getSessionStore(): Map<string, McpSessionEntry> {
-  if (!globalForMcp.mcpSessions) {
-    globalForMcp.mcpSessions = new Map<string, McpSessionEntry>();
-  }
-  return globalForMcp.mcpSessions;
-}
-
-function pruneExpiredSessions(store: Map<string, McpSessionEntry>) {
-  const cutoff = Date.now() - SESSION_IDLE_TTL_MS;
-  for (const [sessionId, entry] of store.entries()) {
-    if (entry.lastSeenAt < cutoff) {
-      store.delete(sessionId);
-      entry.transport.close().catch(() => {});
-      entry.server.close().catch(() => {});
-    }
-  }
-}
 
 function jsonRpcError(
   httpStatus: number,
@@ -58,7 +35,7 @@ function jsonRpcError(
 
 /**
  * Extracts and verifies the strict Authorization: Bearer <TOKEN> header.
- * Never logs bearer tokens.
+ * Never logs or persists bearer tokens.
  */
 async function authenticateMcpRequest(request: NextRequest) {
   const authHeader = request.headers.get("authorization");
@@ -81,6 +58,47 @@ async function authenticateMcpRequest(request: NextRequest) {
   return loadAuthenticatedUserById(claims.sub);
 }
 
+function extractInitializeMeta(parsedBody: unknown): {
+  protocolVersion: string;
+  clientName: string | null;
+  clientVersion: string | null;
+  capabilitiesJson: unknown;
+} {
+  const initMsg = Array.isArray(parsedBody)
+    ? parsedBody.find((msg) => isInitializeRequest(msg))
+    : isInitializeRequest(parsedBody)
+      ? parsedBody
+      : null;
+
+  const params =
+    initMsg &&
+    typeof initMsg === "object" &&
+    "params" in initMsg &&
+    initMsg.params &&
+    typeof initMsg.params === "object"
+      ? (initMsg.params as Record<string, unknown>)
+      : {};
+
+  const clientInfo =
+    params.clientInfo && typeof params.clientInfo === "object"
+      ? (params.clientInfo as Record<string, unknown>)
+      : {};
+
+  return {
+    protocolVersion:
+      typeof params.protocolVersion === "string" && params.protocolVersion.trim()
+        ? params.protocolVersion
+        : "2025-03-26",
+    clientName: typeof clientInfo.name === "string" ? clientInfo.name : null,
+    clientVersion:
+      typeof clientInfo.version === "string" ? clientInfo.version : null,
+    capabilitiesJson:
+      params.capabilities && typeof params.capabilities === "object"
+        ? params.capabilities
+        : {},
+  };
+}
+
 export async function POST(request: NextRequest) {
   let userId: string;
   try {
@@ -88,9 +106,7 @@ export async function POST(request: NextRequest) {
     userId = user.id;
   } catch (error) {
     const message =
-      error instanceof DomainError
-        ? error.message
-        : "Authentication failed";
+      error instanceof DomainError ? error.message : "Authentication failed";
     return jsonRpcError(401, -32001, message);
   }
 
@@ -105,28 +121,27 @@ export async function POST(request: NextRequest) {
     parsedBody === null ||
     (typeof parsedBody !== "object" && !Array.isArray(parsedBody))
   ) {
-    return jsonRpcError(400, -32600, "Invalid Request: expected JSON-RPC object");
+    return jsonRpcError(
+      400,
+      -32600,
+      "Invalid Request: expected JSON-RPC object"
+    );
   }
 
-  const sessions = getSessionStore();
-  pruneExpiredSessions(sessions);
+  await maybePruneExpiredMcpSessions();
 
   const sessionId = request.headers.get("mcp-session-id");
 
   if (sessionId) {
-    const existing = sessions.get(sessionId);
-    if (!existing) {
-      return jsonRpcError(404, -32000, "Session not found or expired");
+    const check = await verifyAndTouchMcpSession(sessionId, userId, {
+      touch: true,
+    });
+    if (!check.ok) {
+      return jsonRpcError(check.status, check.code, check.message);
     }
-    if (existing.userId !== userId) {
-      return jsonRpcError(
-        403,
-        -32003,
-        "Forbidden: MCP session belongs to a different user"
-      );
-    }
-    existing.lastSeenAt = Date.now();
-    return existing.transport.handleRequest(request, { parsedBody });
+
+    const { transport } = await resolveMcpTransportForSession(check.session);
+    return transport.handleRequest(request, { parsedBody });
   }
 
   const isInit = Array.isArray(parsedBody)
@@ -141,32 +156,39 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const initMeta = extractInitializeMeta(parsedBody);
   const server = createTwiggyMcpServer(createAuthenticatedMcpHandlers(userId));
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(),
     enableJsonResponse: true,
-    onsessioninitialized: (sid) => {
-      sessions.set(sid, {
+    onsessioninitialized: async (sid) => {
+      await createPersistentMcpSession({
+        id: sid,
+        userId,
+        ...initMeta,
+      });
+      setWarmMcpTransport(sid, {
         userId,
         server,
         transport,
-        lastSeenAt: Date.now(),
+        cachedAt: Date.now(),
       });
     },
-    onsessionclosed: (sid) => {
-      sessions.delete(sid);
-      server.close().catch(() => {});
+    onsessionclosed: async (sid) => {
+      await closePersistentMcpSession(sid, userId);
     },
   });
 
   transport.onclose = () => {
     const sid = transport.sessionId;
-    if (sid) sessions.delete(sid);
+    if (sid) {
+      evictWarmMcpTransportIfMatches(sid, transport);
+    }
     server.close().catch(() => {});
   };
 
   request.signal.addEventListener("abort", () => {
-    // Disconnected request stream handled safely without leaking state
+    // Disconnected request stream handled safely without deleting persistent DB session
   });
 
   await server.connect(transport);
@@ -180,14 +202,11 @@ export async function GET(request: NextRequest) {
     userId = user.id;
   } catch (error) {
     const message =
-      error instanceof DomainError
-        ? error.message
-        : "Authentication failed";
+      error instanceof DomainError ? error.message : "Authentication failed";
     return jsonRpcError(401, -32001, message);
   }
 
-  const sessions = getSessionStore();
-  pruneExpiredSessions(sessions);
+  await maybePruneExpiredMcpSessions();
 
   const sessionId = request.headers.get("mcp-session-id");
   if (!sessionId) {
@@ -198,20 +217,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const existing = sessions.get(sessionId);
-  if (!existing) {
-    return jsonRpcError(404, -32000, "Session not found or expired");
-  }
-  if (existing.userId !== userId) {
-    return jsonRpcError(
-      403,
-      -32003,
-      "Forbidden: MCP session belongs to a different user"
-    );
+  const check = await verifyAndTouchMcpSession(sessionId, userId, {
+    touch: true,
+  });
+  if (!check.ok) {
+    return jsonRpcError(check.status, check.code, check.message);
   }
 
-  existing.lastSeenAt = Date.now();
-  return existing.transport.handleRequest(request);
+  const { transport } = await resolveMcpTransportForSession(check.session);
+  return transport.handleRequest(request);
 }
 
 export async function DELETE(request: NextRequest) {
@@ -221,14 +235,11 @@ export async function DELETE(request: NextRequest) {
     userId = user.id;
   } catch (error) {
     const message =
-      error instanceof DomainError
-        ? error.message
-        : "Authentication failed";
+      error instanceof DomainError ? error.message : "Authentication failed";
     return jsonRpcError(401, -32001, message);
   }
 
-  const sessions = getSessionStore();
-  pruneExpiredSessions(sessions);
+  await maybePruneExpiredMcpSessions();
 
   const sessionId = request.headers.get("mcp-session-id");
   if (!sessionId) {
@@ -239,17 +250,13 @@ export async function DELETE(request: NextRequest) {
     );
   }
 
-  const existing = sessions.get(sessionId);
-  if (!existing) {
-    return jsonRpcError(404, -32000, "Session not found or expired");
-  }
-  if (existing.userId !== userId) {
-    return jsonRpcError(
-      403,
-      -32003,
-      "Forbidden: MCP session belongs to a different user"
-    );
+  const check = await verifyAndTouchMcpSession(sessionId, userId, {
+    touch: false,
+  });
+  if (!check.ok) {
+    return jsonRpcError(check.status, check.code, check.message);
   }
 
-  return existing.transport.handleRequest(request);
+  const { transport } = await resolveMcpTransportForSession(check.session);
+  return transport.handleRequest(request);
 }

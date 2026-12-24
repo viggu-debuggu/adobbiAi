@@ -16,6 +16,11 @@ import { getJwtSecret } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { simulateOrderProgression } from "@/lib/order-simulator";
 import { hashConfirmationId } from "@/lib/security";
+import {
+  clearWarmMcpSessionCache,
+  getWarmMcpCacheSize,
+  pruneExpiredMcpSessions,
+} from "@/mcp/session-store";
 
 function parseToolText(result: { content: Array<{ type: string; text?: string }> }) {
   const firstText = result.content.find((c) => c.type === "text")?.text ?? "{}";
@@ -110,9 +115,28 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
         response.headers.forEach((val, key) => {
           res.setHeader(key, val);
         });
+        res.flushHeaders();
 
-        const arrayBuf = await response.arrayBuffer();
-        res.end(Buffer.from(arrayBuf));
+        if (!response.body) {
+          res.end();
+          return;
+        }
+
+        const reader = response.body.getReader();
+        const cancelStream = () => {
+          reader.cancel().catch(() => {});
+        };
+        req.on("close", cancelStream);
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) res.write(Buffer.from(value));
+          }
+          res.end();
+        } finally {
+          req.off("close", cancelStream);
+        }
       } catch (err) {
         res.statusCode = 500;
         res.end(err instanceof Error ? err.message : "Server error");
@@ -175,6 +199,8 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       await prisma.restaurant.deleteMany({ where: { id: tempRestId } });
     }
     await prisma.user.deleteMany({ where: { isEvalUser: true } });
+    clearWarmMcpSessionCache();
+    httpServer.closeAllConnections?.();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await prisma.$disconnect();
   });
@@ -636,4 +662,345 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       await client.close();
     }
   });
+
+  it("23. Production persistence: survives cross-instance cold rehydration, rejects cross-user/missing/expired/deleted sessions & cleans up expired rows", async () => {
+    const tokenA = await createEvalToken({
+      diet: "jain",
+      allergens: ["peanuts"],
+      city: "Bengaluru",
+      budget: 1500,
+    });
+    const tokenB = await createEvalToken({
+      diet: "veg",
+      allergens: [],
+      city: "Bengaluru",
+      budget: 1500,
+    });
+
+    const postRpc = async (
+      token: string,
+      body: Record<string, unknown>,
+      sessionId?: string
+    ) =>
+      fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // 1. Initialize session on Instance A
+    const initRes = await postRpc(tokenA, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "multi-instance-test", version: "1.0.0" },
+      },
+    });
+    expect(initRes.status).toBe(200);
+    const sessionId = initRes.headers.get("mcp-session-id");
+    expect(sessionId).toBeTruthy();
+
+    // Verify persistent DB record exists & stores NO token/credentials
+    const persisted = await prisma.mcpSession.findUnique({
+      where: { id: sessionId! },
+    });
+    expect(persisted).not.toBeNull();
+    expect(persisted!.closedAt).toBeNull();
+    expect(JSON.stringify(persisted)).not.toContain(tokenA);
+
+    // 2. Simulate request hitting Instance B (empty process-local warm cache)
+    // Under the prior globalThis Map implementation, clearing process memory lost every session (404).
+    clearWarmMcpSessionCache();
+    expect(getWarmMcpCacheSize()).toBe(0);
+
+    // Subsequent notifications/initialized & tools/list succeed cleanly via PostgreSQL rehydration
+    const notifyRes = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      sessionId!
+    );
+    expect(notifyRes.status).toBe(202);
+
+    const listRes = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      sessionId!
+    );
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json();
+    expect(
+      (listJson.result.tools as Array<{ name: string }>).map((t) => t.name)
+    ).toEqual([...EXACT_MCP_TOOL_NAMES]);
+
+    // 3. Simulate Instance C handling full 8-tool workflow after another warm cache clear
+    clearWarmMcpSessionCache();
+    const searchRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "search_restaurants",
+          arguments: { vegetarian: true, open_only: true, limit: 2 },
+        },
+      },
+      sessionId!
+    );
+    expect(searchRes.status).toBe(200);
+
+    const menuRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "get_menu",
+          arguments: { restaurant_id: fixtures.openVegJainRestId },
+        },
+      },
+      sessionId!
+    );
+    expect(menuRes.status).toBe(200);
+
+    const addRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "add_to_cart",
+          arguments: { dish_id: fixtures.openVegJainDishId, quantity: 1 },
+        },
+      },
+      sessionId!
+    );
+    expect(addRes.status).toBe(200);
+
+    const cartRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "view_cart", arguments: {} },
+      },
+      sessionId!
+    );
+    expect(cartRes.status).toBe(200);
+
+    const previewRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "preview_order", arguments: {} },
+      },
+      sessionId!
+    );
+    const previewJson = await previewRes.json();
+    const previewPayload = parseToolText(previewJson.result);
+    expect(previewPayload.confirmation_id).toMatch(/^CNF-/);
+
+    clearWarmMcpSessionCache();
+    const placeRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: {
+          name: "place_order",
+          arguments: { confirmation_id: previewPayload.confirmation_id },
+        },
+      },
+      sessionId!
+    );
+    const placeJson = await placeRes.json();
+    const placePayload = parseToolText(placeJson.result);
+    expect(placePayload.order_id).toBeTruthy();
+
+    const trackRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: {
+          name: "track_order",
+          arguments: { order_id: placePayload.order_id },
+        },
+      },
+      sessionId!
+    );
+    expect(trackRes.status).toBe(200);
+
+    const cancelRes = await postRpc(
+      tokenA,
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: {
+          name: "cancel_order",
+          arguments: { order_id: placePayload.order_id, reason: "Cross-instance test" },
+        },
+      },
+      sessionId!
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(parseToolText((await cancelRes.json()).result).status).toBe(
+      "CANCELLED"
+    );
+
+    // 4. Cross-user session isolation across instances (POST / GET / DELETE -> 403)
+    const crossPost = await postRpc(
+      tokenB,
+      { jsonrpc: "2.0", id: 11, method: "tools/list", params: {} },
+      sessionId!
+    );
+    expect(crossPost.status).toBe(403);
+
+    const crossGet = await fetch(`${baseUrl}/mcp`, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${tokenB}`,
+        accept: "text/event-stream",
+        "mcp-session-id": sessionId!,
+      },
+    });
+    expect(crossGet.status).toBe(403);
+
+    const crossDelete = await fetch(`${baseUrl}/mcp`, {
+      method: "DELETE",
+      headers: {
+        authorization: `Bearer ${tokenB}`,
+        "mcp-session-id": sessionId!,
+      },
+    });
+    expect(crossDelete.status).toBe(403);
+
+    // 5. Missing & invalid session rejection
+    const missingSessionPost = await postRpc(tokenA, {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/list",
+      params: {},
+    });
+    expect(missingSessionPost.status).toBe(400);
+
+    const invalidSessionPost = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", id: 13, method: "tools/list", params: {} },
+      "00000000-0000-4000-8000-000000000000"
+    );
+    expect(invalidSessionPost.status).toBe(404);
+
+    // 6. DELETE on a separate cold instance properly terminates DB session globally
+    clearWarmMcpSessionCache();
+    const deleteRes = await fetch(`${baseUrl}/mcp`, {
+      method: "DELETE",
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        "mcp-session-id": sessionId!,
+      },
+    });
+    expect(deleteRes.status).toBe(200);
+
+    const closedRow = await prisma.mcpSession.findUnique({
+      where: { id: sessionId! },
+    });
+    expect(closedRow?.closedAt).not.toBeNull();
+
+    const replayAfterDelete = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", id: 14, method: "tools/list", params: {} },
+      sessionId!
+    );
+    expect(replayAfterDelete.status).toBe(404);
+
+    // 7. Expired session rejection & cleanup
+    const expInitRes = await postRpc(tokenA, {
+      jsonrpc: "2.0",
+      id: 15,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "expiry-test", version: "1.0.0" },
+      },
+    });
+    const expSessionId = expInitRes.headers.get("mcp-session-id")!;
+    await prisma.mcpSession.update({
+      where: { id: expSessionId },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+
+    const pruned = await pruneExpiredMcpSessions();
+    expect(pruned).toBeGreaterThanOrEqual(1);
+    const purgedRow = await prisma.mcpSession.findUnique({
+      where: { id: expSessionId },
+    });
+    expect(purgedRow).toBeNull();
+
+    const expiredPost = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", id: 16, method: "tools/list", params: {} },
+      expSessionId
+    );
+    expect(expiredPost.status).toBe(404);
+
+    // 8. Reproduce original process-local failure vs cross-instance GET SSE persistence
+    const processLocalMap = new Map<string, { userId: string }>();
+    const localOnlySessionId = "11111111-1111-4111-8111-111111111111";
+    processLocalMap.set(localOnlySessionId, { userId: persisted!.userId });
+    processLocalMap.clear(); // Separate instance / cold restart loses process-local map
+    expect(processLocalMap.get(localOnlySessionId)).toBeUndefined();
+    const unpersistedCrossInstance = await postRpc(
+      tokenA,
+      { jsonrpc: "2.0", id: 17, method: "tools/list", params: {} },
+      localOnlySessionId
+    );
+    expect(unpersistedCrossInstance.status).toBe(404);
+
+    // Persisted session supports GET /mcp SSE stream on a separate cold instance too
+    const sseInit = await postRpc(tokenA, {
+      jsonrpc: "2.0",
+      id: 18,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "sse-rehydrate-test", version: "1.0.0" },
+      },
+    });
+    const sseSessionId = sseInit.headers.get("mcp-session-id")!;
+    clearWarmMcpSessionCache();
+    const ac = new AbortController();
+    const sseGet = await fetch(`${baseUrl}/mcp`, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${tokenA}`,
+        accept: "text/event-stream",
+        "mcp-session-id": sseSessionId,
+      },
+      signal: ac.signal,
+    });
+    expect(sseGet.status).toBe(200);
+    expect(sseGet.headers.get("content-type")).toContain("text/event-stream");
+    expect(sseGet.headers.get("mcp-session-id")).toBe(sseSessionId);
+    await sseGet.body?.cancel();
+    ac.abort();
+  }, 15000);
 });

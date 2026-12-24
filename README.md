@@ -104,8 +104,8 @@ Twiggy Genie exposes an official `@modelcontextprotocol/sdk` Streamable HTTP end
 https://YOUR-MCP-DOMAIN/mcp
 ```
 
-Supporting `POST` (initialize, `tools/list`, `tools/call`, notifications), `GET` (SSE notification stream with `Mcp-Session-Id`), and `DELETE` (session termination), exposing **strictly** the 8 tools:
-`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+Supporting `POST` (initialize, `tools/list`, `tools/call`, notifications), `GET` (SSE notification stream with `Mcp-Session-Id`), and `DELETE` (session termination), backed by PostgreSQL (`mcp_sessions`, configurable `MCP_SESSION_TTL_MINUTES`, default `30` minutes) so sessions survive worker restarts and multi-instance/serverless routing, exposing **strictly** the 8 tools:
+`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. See [MCP_PRODUCTION_READINESS.md](file:///c:/Users/vigne/Downloads/TwiggyGenie/MCP_PRODUCTION_READINESS.md) for deployment architecture and cross-request session verification.
 
 ### 1. Obtain a Bearer Token (`POST /api/eval/token`)
 
@@ -222,6 +222,6 @@ npx tsx scripts/verify-mcp-inspector.ts
 
 ### Production Deployment Checklist
 1. Provision managed PostgreSQL 16+ and set production `DATABASE_URL` and a 256-bit `JWT_SECRET`.
-2. Add your private server-side `GEMINI_API_KEY` and optional `GEMINI_MODEL` (defaults to `gemini-3.5-flash-lite`) — never prefix secrets with `NEXT_PUBLIC_`.
+2. Add your private server-side `GEMINI_API_KEY`, optional `GEMINI_MODEL` (defaults to `gemini-3.5-flash-lite`), and optional `MCP_SESSION_TTL_MINUTES` (defaults to `30`) — never prefix secrets with `NEXT_PUBLIC_`.
 3. Run `npx prisma migrate deploy && npm run db:seed && npm run build && npm run start`.
-4. Verify `GET /api/health` returns `{ ok: true, restaurants: 120, dishes: 3000 }` and confirm `/mcp` responds to authenticated Streamable HTTP clients.
+4. Verify `GET /api/health` returns `{ ok: true, restaurants: 120, dishes: 3000 }` and verify multi-request `/mcp` sessions (`initialize` -> `tools/list` -> `DELETE`) using authenticated requests (see [MCP_PRODUCTION_READINESS.md](file:///c:/Users/vigne/Downloads/TwiggyGenie/MCP_PRODUCTION_READINESS.md)).

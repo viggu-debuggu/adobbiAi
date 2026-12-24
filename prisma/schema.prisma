@@ -51,6 +51,7 @@ model User {
   orders        Order[]
   confirmations OrderConfirmation[]
   conversations Conversation[]
+  mcpSessions   McpSession[]
 
   @@map("users")
 }
@@ -289,4 +290,23 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@map("messages")
+}
+
+model McpSession {
+  id               String    @id // Cryptographically random UUID (Mcp-Session-Id)
+  userId           String
+  protocolVersion  String    @default("2025-03-26")
+  clientName       String?
+  clientVersion    String?
+  capabilitiesJson Json?
+  lastSeenAt       DateTime  @default(now())
+  expiresAt        DateTime
+  closedAt         DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, closedAt])
+  @@index([expiresAt])
+  @@map("mcp_sessions")
 }
