@@ -11,11 +11,35 @@ export interface PreviewState {
   expiresAt: string;
 }
 
+export interface PendingCartModificationState {
+  actionType: "replace_item" | "remove_item" | "switch_diet_order";
+  sourceDishId: string;
+  sourceDishName: string;
+  targetDishId: string | null;
+  targetDishName: string | null;
+  targetQuantity: number;
+  targetRestaurantId: string | null;
+  targetRestaurantName: string | null;
+  restaurantChanged: boolean;
+  priceDelta: number;
+  newTotal: number;
+  caloriesDelta: number | null;
+  proteinDelta: number | null;
+  requestedOrderDiet?: "veg" | "jain" | "eggetarian" | "nonveg" | null;
+  summaryMessage: string;
+  createdAtTurnIndex: number;
+}
+
 export interface ConversationAgentState {
   pendingPreview: PreviewState | null;
   observedDishIds: string[];
   lastRestaurantId: string | null;
   activeSpendCap?: number | null;
+  preferredLanguage?: "hi-IN" | "en-IN" | "hinglish";
+  sessionDietOverride?: "veg" | "jain" | "eggetarian" | "nonveg" | null;
+  confirmJainOverride?: boolean;
+  pendingJainOverrideRequested?: boolean;
+  pendingCartModification?: PendingCartModificationState | null;
 }
 
 export interface ToolTraceEntry {

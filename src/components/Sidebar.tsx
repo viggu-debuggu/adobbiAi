@@ -31,11 +31,11 @@ export function Sidebar({
     <div className="flex h-full flex-col bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600 text-xs font-bold text-white">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-orange-500 to-orange-600 text-xs font-bold text-white shadow-2xs">
             TG
           </div>
           <div>
-            <div className="text-sm font-semibold text-slate-900">
+            <div className="font-display text-[15px] font-semibold tracking-tight text-slate-900">
               Twiggy Genie
             </div>
             <div className="text-[11px] text-slate-500">AI Food Ordering</div>

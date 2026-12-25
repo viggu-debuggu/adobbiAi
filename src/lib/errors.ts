@@ -28,6 +28,18 @@ export function handleRouteError(error: unknown): NextResponse {
   if (error instanceof SyntaxError) {
     return apiError("INVALID_JSON", "Malformed JSON request body", 400);
   }
+  const rawMessage = error instanceof Error ? error.message : "";
+  if (
+    error instanceof Error &&
+    (error.name === "PrismaClientInitializationError" ||
+      /Can't reach database server|ECONNREFUSED/i.test(rawMessage))
+  ) {
+    return apiError(
+      "DATABASE_UNAVAILABLE",
+      "Database service is offline. Please start Docker Desktop (PostgreSQL on port 5434) and try again.",
+      503
+    );
+  }
   const message =
     error instanceof Error ? error.message : "Internal server error";
   return apiError("INTERNAL_ERROR", message, 500);

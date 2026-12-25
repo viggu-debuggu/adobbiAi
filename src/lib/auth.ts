@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
+import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
 import { prisma } from "./db";
@@ -7,6 +8,48 @@ import { DomainError } from "./errors";
 
 export const SESSION_COOKIE_NAME = "twiggy_session";
 const BCRYPT_ROUNDS = 10;
+
+export function isValidAdminKey(provided: string | null | undefined): boolean {
+  const configured = process.env.ADMIN_API_KEY?.trim();
+  if (!configured || !provided) return false;
+  const a = Buffer.from(configured);
+  const b = Buffer.from(provided.trim());
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Authorizes strictly server-side / merchant / admin callers via timing-safe
+ * ADMIN_API_KEY verification. Never trusts customer JWTs, cookies, or role headers.
+ */
+export async function requireAdminOrMerchantRequest(
+  request: NextRequest | Request
+): Promise<{ actor: "admin" }> {
+  const adminKeyHeader = request.headers.get("x-admin-key");
+  const token = await extractBearerOrCookieToken(request);
+
+  if (isValidAdminKey(adminKeyHeader)) {
+    return { actor: "admin" };
+  }
+
+  if (token && isValidAdminKey(token)) {
+    return { actor: "admin" };
+  }
+
+  if (token || adminKeyHeader) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Only authorized merchant or admin credentials can update order status",
+      403
+    );
+  }
+
+  throw new DomainError(
+    "UNAUTHORIZED",
+    "Admin or merchant authorization is required to update order status",
+    401
+  );
+}
 
 export interface JwtClaims {
   sub: string;

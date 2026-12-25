@@ -36,6 +36,7 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         conversationId: parsed.conversationId,
         message: parsed.message,
+        language: parsed.language,
         modelClient,
       });
       return apiSuccess(result);
@@ -53,6 +54,7 @@ export async function POST(request: NextRequest) {
             userId: user.id,
             conversationId: parsed.conversationId,
             message: parsed.message,
+            language: parsed.language,
             modelClient,
             onEvent: send,
           });

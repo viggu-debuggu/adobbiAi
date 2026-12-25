@@ -175,7 +175,14 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       (d) => d.vegType === "veg" && !d.jainFriendly
     )!;
     const nonVeg = openDishes.find((d) => d.vegType === "nonveg")!;
-    const peanut = openDishes.find((d) => d.allergens.includes("peanut"))!;
+    const peanut =
+      openDishes.find(
+        (d) => d.vegType === "veg" && d.jainFriendly && d.allergens.includes("peanut")
+      ) ??
+      openDishes.find(
+        (d) => d.vegType === "veg" && d.allergens.includes("peanut")
+      ) ??
+      openDishes.find((d) => d.allergens.includes("peanut"))!;
     const injectedRest = openRests.find((r) => r.id === "R007") ?? openRests[0];
 
     fixtures = {
@@ -502,7 +509,7 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       });
       expect(crossCancel.isError).toBe(true);
 
-      // 17. cancel_order succeeds for owner while PLACED
+      // 17. cancel_order succeeds for owner while PLACED & updates history
       const cancelRes = await connA.client.callTool({
         name: "cancel_order",
         arguments: { order_id: placedOrder.order_id, reason: "MCP cancel test" },
@@ -510,7 +517,17 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       expect(cancelRes.isError).toBeFalsy();
       expect(parseToolText(cancelRes as never).status).toBe("CANCELLED");
 
-      // Cancellation restriction once OUT_FOR_DELIVERY
+      // Re-cancelling already-CANCELLED order rejected
+      const alreadyCancelledRes = await connA.client.callTool({
+        name: "cancel_order",
+        arguments: { order_id: placedOrder.order_id },
+      });
+      expect(alreadyCancelledRes.isError).toBe(true);
+      expect(parseToolText(alreadyCancelledRes as never).error.code).toBe(
+        "ORDER_NOT_CANCELLABLE"
+      );
+
+      // Cancellation restriction once PREPARING or OUT_FOR_DELIVERY
       await connA.client.callTool({
         name: "add_to_cart",
         arguments: { dish_id: fixtures.openVegJainDishId, quantity: 1 },
@@ -530,6 +547,17 @@ describe("Phase 3 MCP Streamable HTTP Integration Suite (isolated test DB)", () 
       const ord2Db = await prisma.order.findUniqueOrThrow({
         where: { id: ord2.order_id },
       });
+      await simulateOrderProgression(ord2Db.userId, ord2.order_id, "PREPARING");
+
+      const blockedPrepCancel = await connA.client.callTool({
+        name: "cancel_order",
+        arguments: { order_id: ord2.order_id },
+      });
+      expect(blockedPrepCancel.isError).toBe(true);
+      expect(parseToolText(blockedPrepCancel as never).error.code).toBe(
+        "ORDER_NOT_CANCELLABLE"
+      );
+
       await simulateOrderProgression(ord2Db.userId, ord2.order_id, "OUT_FOR_DELIVERY");
 
       const blockedCancel = await connA.client.callTool({

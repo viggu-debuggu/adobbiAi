@@ -1,227 +1,228 @@
 # Twiggy Genie
 
-AI-powered food ordering platform built with Next.js 15 App Router, TypeScript, PostgreSQL, Prisma ORM, Zod, Official MCP TypeScript SDK, Gemini API, and Tailwind CSS.
+**AI-powered food ordering with conversational intelligence and MCP integration.**
+
+[![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)](https://nextjs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Prisma](https://img.shields.io/badge/Prisma-6-2D3748?logo=prisma)](https://www.prisma.io/)
+[![Gemini API](https://img.shields.io/badge/Gemini_API-@google%2Fgenai-8E75B2?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-orange)](https://modelcontextprotocol.io/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+Twiggy Genie is a full-stack AI food ordering platform where users discover meals, manage carts, preview totals, confirm orders, and track or cancel deliveries through a Gemini-powered chat assistant (`Genie`) and an authenticated Model Context Protocol (`/mcp`) server. Every dietary rule, allergen restriction, restaurant opening check, price calculation, and order confirmation invariant is enforced in shared backend TypeScript/PostgreSQL code—never left solely to LLM prompts.
 
 ---
 
-## Project Architecture (Monorepo)
+## Screenshots & Demo
 
-- `packages/shared` (`@twiggy/shared`): Shared TypeScript types, dietary/allergen normalization helpers, and Zod validation schemas (dataset schemas, domain API schemas, and exact 8 MCP tool input schemas).
-- `packages/mcp` (`@twiggy/mcp`): Dedicated MCP server workspace registering the exact 8 required tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
-- `src/app`: Next.js 15 App Router frontend, Twiggy Commerce API (`/api/*`), and authenticated `/mcp` endpoint.
-- `src/lib`: Shared backend domain layer (`auth.ts`, `safety.ts`, `eta.ts`, `pricing.ts`, `security.ts`, `commerce-service.ts`, `order-simulator.ts`).
-- `prisma`: PostgreSQL schema, SQL migrations, idempotent Zod-validated dataset importer (`seed.ts`), and verification script (`verify.ts`).
-- `data`: Official Twiggy Genie dataset (`120` restaurants, `3,000` dishes, `40` sample intents).
+Application screenshot capture slots and instructions are maintained in [docs/screenshots/README.md](docs/screenshots/README.md) across:
+- Main Genie conversational ordering workspace & tool timeline
+- Restaurant discovery & dietary-filtered menu lookup
+- Right-hand live cart panel with category dish thumbnails
+- Separated `Order Preview`, `Current Checkout Status`, and explicit confirmation bar
+- Live `OrderTrackerModal` (`Status Timeline`, `Simulator`, `Verified Coordinates / Google Maps`, and irreversible `Cancel Order` confirmation dialog)
+- MCP Inspector verification showing the exact eight tools
+
+---
+
+## Core Features
+
+- **AI Conversational Food Discovery**: Multi-turn natural language ordering powered by `@google/genai`, persistent PostgreSQL conversation history, and Server-Sent Events (`status`, `tool_call`, `tool_result`, `delta`, `done`, `error`).
+- **Personalized Dietary Preferences**: Backend enforcement for `veg`, `jain`, `eggetarian`, and `nonveg` user profiles.
+- **Allergen Protection**: Enforces all 7 tracked allergens (`dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`), normalizes plural/variant names (`peanuts` → `peanut`), and fails closed on missing or unverified allergen metadata.
+- **Restaurant & Menu Search**: Query 120 seeded restaurants and 3,000 dishes across 6 cities with ETA (`prepMinutes + Haversine travel`), spice level, vegetarian/Jain filtering, and open-status enforcement.
+- **Live Cart & Server-Side Pricing**: Authoritative `subtotal`, `5%` GST, `₹40` delivery fee below `₹500` (`Free` at/above `₹500`), inclusive spend-cap validation (`SPEND_CAP_EXCEEDED`), and per-dish visual thumbnails.
+- **Order Preview & Explicit Confirmation**: Two-step `preview_order` → `place_order` flow using CSPRNG `confirmation_id` tokens (SHA-256 hashed in DB, bound to `userId` and canonical `cartSnapshotHash`, 5-minute TTL) plus mandatory double confirmation above `₹2,000`.
+- **Order Tracking, Cancellation, Live Notifications, Ratings & PDF Receipts**: 7-state lifecycle (`PLACED` → `CONFIRMED` → `PREPARING` → `READY_FOR_PICKUP` → `OUT_FOR_DELIVERY` → `DELIVERED`, plus legacy `ACCEPTED` and terminal `CANCELLED`), real-time SSE streams (`GET /api/orders/:id/stream`), deduplicated persistent notifications (`GET /api/notifications`, `POST /api/notifications/read`), strict merchant/admin lifecycle authorization (`POST /api/orders/:id/status` requiring `x-admin-key` matching `ADMIN_API_KEY`), verified-purchase dish & restaurant reviews (`GET/POST /api/reviews/dishes`, `/api/reviews/restaurants`), deterministic order cancellation (`PLACED`/`CONFIRMED`/`ACCEPTED` allowed; `PREPARING`+ rejected with `409`), verified OpenStreetMap / Google Maps coordinate links, and downloadable immutable PDF receipts (`GET /api/orders/:id/receipt`, `GET /api/groups/:id/receipt`).
+- **Hindi-First Voice Order Agent**: Top navigation tab with microphone icon (`Voice Order | Split Bill | Nutrition | My Taste Profile | Compare Dishes`), `hi-IN` default alongside `en-IN` and `Hinglish`, Hindi UI & speech synthesis (`SpeechSynthesis`), editable transcripts, permission/browser fallbacks, zero raw audio uploads, and identical preview/double-confirmation safeguards (`docs/VOICE_ORDER_AGENT.md`).
+- **Nutrition-Based Smart Ordering & Today's Nutrition Tracker (`GET /api/nutrition`, `/api/nutrition/today`, `/api/nutrition/goals`, `/api/nutrition/logs`, `npm run nutrition:enrich`)**: `DECIMAL(10,2)` 8-nutrient coverage across all `3,000 / 3,000` dishes (`1,782` USDA/ICMR recipe estimates + `1,218` documented category estimates flagged internally for review, never using `0` for missing data), macro/micro/price/meal-type filters (`breakfast`, `lunch`, `dinner`, `snacks`), user-defined daily nutrition goals with IANA timezone tracking, separate manual meal logging vs completed Twiggy orders, partial-cart warnings, and clean verified/estimated badges with data provenance metadata preserved internally on the server (`docs/NUTRITION_INTELLIGENCE.md`).
+- **Dynamic Order Modification & Veg ↔ Non-Veg Order Switching (`POST /api/cart/modify`)**: Natural language and UI cart replacement (English, Hindi, Hinglish) showing verified price deltas, restaurant-switch warnings, and nutrition comparisons requiring explicit confirmation before updating the cart, plus order-scoped vegetarian/non-vegetarian switching that preserves permanent profile settings, allergens, and Jain conflict checks.
+- **Verified Food Photography (`public/images/dishes/`)**: `44 / 46` base dishes (`2,869 / 3,000` catalog rows) paired with locally optimized CC/PD food photos from Wikimedia Commons and verified platter fallback (`reports/dish-image-report.md`).
+- **AI Smart Reorder (`GET /api/reorder/suggestions`, `POST /api/reorder`)**: Analyzes completed non-cancelled orders to identify favorite dishes, frequent restaurants, and recurring cadence, displaying dish images and verified prices and routing one-click reorders through full safety/budget cart validation (with safe alternatives when an item is unavailable).
+- **Group Ordering, Participant Diets & AI Bill Splitting (`GET/POST/PATCH /api/groups`, `/join`, `/participants/:participantId`, `/items/:itemId`, `/payments`, `/finalize`)**: Compact invite link copy and invite code/link join (`GRP-XXXXXX`), independent per-participant dietary preferences (`veg`/`jain`/`eggetarian`/`nonveg`) & permanent allergens enforced per selector, integer-paise Hamilton largest-remainder reconciliation (`sum === finalTotalPaise`), organizer opt-in/out (`includeOrganizer`), active participant removal, exact integer-paise group discount consistency across preview/order/split/PDF receipts without double application, explicit `"Simulated payment — no real money will be charged."` status recording, and organizer-only atomic finalization (`docs/BILL_SPLITTING.md`).
+- **AI Taste Profile (`GET/DELETE /api/taste-profile`, `POST /api/taste-profile/feedback`)**: Deterministically learns preferred cuisines, spice levels, and categories from real non-cancelled orders plus `Like`/`Dislike`/`Favorite` feedback, preserves explicit dietary/allergen guardrails, isolates per user, and supports full taste reset (`tasteResetAt`) without deleting historical orders.
+- **AI Dish Comparison (`POST /api/dishes/compare`)**: Compares 2 to 3 real PostgreSQL dishes side-by-side (price, inclusive total, prep time, spice, veg/Jain/allergen compatibility, and verified nutrition or `"Not available"`), disabling cart addition for incompatible options.
+- **MCP Integration**: Authenticated `/mcp` endpoint built with `@modelcontextprotocol/sdk` (`WebStandardStreamableHTTPServerTransport`) and PostgreSQL-backed cross-instance session persistence (`mcp_sessions`).
+- **User Authentication & History**: `bcryptjs` password hashing, `HS256` JWTs (`HttpOnly` cookies & `Bearer` headers), `POST /api/eval/token` evaluation provisioning, and per-user conversation/cart/order isolation.
+
+---
+
+## Architecture
+
+Twiggy Genie is a **modular monolith inside a TypeScript monorepo** backed by PostgreSQL 16 and Prisma ORM.
+
+```mermaid
+flowchart TD
+  User["User / MCP Client"] --> UI["Next.js 15 App Router UI (src/app, src/components)"]
+  User --> RestApi["Commerce & Auth REST API (/api/*)"]
+  User --> McpHttp["Streamable HTTP /mcp Endpoint (PostgreSQL mcp_sessions)"]
+  UI --> ChatApi["/api/chat SSE Endpoint"]
+  ChatApi --> Agent["Genie AI Agent (src/agent/* + @google/genai)"]
+  Agent --> McpClient["Official MCP Client (InMemoryTransport)"]
+  McpClient --> McpTools["8 Exact MCP Tools (@twiggy/mcp + src/mcp/*)"]
+  McpHttp --> McpTools
+  McpTools --> Domain["Shared Commerce Domain (src/lib/*)"]
+  RestApi --> Domain
+  Domain --> Prisma["Prisma ORM (prisma/schema.prisma)"]
+  Prisma --> Postgres[("PostgreSQL 16")]
+```
+
+### Repository Structure
+
+| Path | Responsibility |
+| --- | --- |
+| `packages/shared` | Shared TypeScript types, diet/allergen normalization constants, Zod schemas for dataset, API, and exact 8 MCP tool inputs |
+| `packages/mcp` | Official `@modelcontextprotocol/sdk` `McpServer` factory registering strictly the 8 required MCP tools + stdio entrypoint |
+| `src/app` | Next.js 15 UI pages, Commerce/Auth REST APIs (`/api/*`), Genie chat endpoint (`/api/chat`), and Streamable HTTP `/mcp` route |
+| `src/lib` | Core domain logic: JWT/password auth, diet/allergen safety, Haversine ETA, server pricing & budget math, order simulator, and transactional `commerce-service` |
+| `src/agent` | Gemini agent orchestration, system prompt, NLU cue parser, conversation memory state machine, tool-execution guardrails, and prompt-injection sanitization |
+| `src/mcp` | Authenticated MCP handlers bridging to `commerce-service` plus PostgreSQL-backed session lifecycle store (`session-store.ts`) |
+| `prisma` | Prisma schema (`users`, `profiles`, `restaurants`, `dishes`, `carts`, `orders`, `order_confirmations`, `conversations`, `messages`, `mcp_sessions`), migrations, idempotent `seed.ts`, and `verify.ts` |
+| `data` | Official Twiggy Genie dataset (`120` restaurants, `3,000` dishes, `40` sample evaluation intents) |
+| `evals` | Automated 40-intent evaluation runner (`run-evals.ts`) and constraint assertions (`assertions.ts`) |
+| `tests` | Unit suites (`tests/unit/*`) and isolated-DB integration suites (`tests/integration/*`) covering Commerce API, MCP persistence, Genie agent, and UI |
 
 ---
 
 ## Quick Start
 
-1. **Copy environment variables**:
-   ```bash
-   cp .env.example .env
-   ```
-2. **Start PostgreSQL 16 (`localhost:5434`)**:
-   ```bash
-   docker compose up -d --wait
-   ```
-3. **Install dependencies, run migrations & seed dataset**:
-   ```bash
-   npm install
-   npx prisma generate
-   npx prisma migrate deploy
-   npm run db:seed
-   ```
-4. **Run verification & dev server**:
-   ```bash
-   npm run typecheck
-   npm test
-   npm run dev
-   ```
+### 1. Copy Environment Variables
 
----
-
-## Commerce API Reference (Phase 2)
-
-All protected endpoints resolve user identity strictly from a verified HS256 JWT supplied via `Authorization: Bearer <TOKEN>` or the `twiggy_session` `HttpOnly` cookie. Never pass `userId` in client requests.
-
-### Authentication & Profile
-| Method & Endpoint | Auth | Description |
-| --- | --- | --- |
-| `POST /api/auth/signup` | Public | Creates user (`bcryptjs` hash), profile, preferences (`veg` \| `jain` \| `eggetarian` \| `nonveg`, normalized allergens, `budget`), and default delivery address; returns `{ ok: true, data: { user, token } }` (`201`). |
-| `POST /api/auth/login` | Public | Validates email & password; returns `{ ok: true, data: { user, token } }` (`200`) or `401`. |
-| `POST /api/auth/logout` | Public | Clears `twiggy_session` cookie. |
-| `GET /api/auth/me` | JWT | Returns authenticated user profile, dietary preferences, allergens, budget, and saved addresses (`200` / `401`). |
-| `PUT /api/auth/profile` | JWT | Updates user name, city, diet preference, normalized allergens, budget limit, and default delivery address. |
-
-### Evaluation Token
-| Method & Endpoint | Auth | Description |
-| --- | --- | --- |
-| `POST /api/eval/token` | Public | Accepts `{ diet, allergens, city, budget? }` (supports `veg`, `jain`, `eggetarian`, `nonveg`; normalizes e.g. `peanuts` -> `peanut`). Creates a fresh isolated user + profile and returns `{ "token": "<JWT>" }`. Authenticates against `/api/*` and `/mcp` via `Authorization: Bearer <TOKEN>`. |
-
-### Restaurants & Menus
-| Method & Endpoint | Auth | Description |
-| --- | --- | --- |
-| `GET /api/restaurants` | Optional JWT | Searches actual seeded restaurants (`city`, `cuisine`, `vegetarian`, `min_rating`, `max_price`, `max_delivery_eta`, `spice_level`, `open_only`, `q`, `limit`) with deterministic delivery ETA calculation. |
-| `GET /api/restaurants/:id` | Optional JWT | Returns restaurant metadata (`R001`–`R120`) and calculated ETA range (`404` if missing). |
-| `GET /api/restaurants/:id/menu` | Optional JWT | Returns restaurant and dishes (`D0001`–`D3000`, preserving duplicate dish names) with optional `vegetarian`, `jain_only`, `max_price`, `spice_level`, `respect_profile` filters. |
-
-### Cart Management
-| Method & Endpoint | Auth | Description |
-| --- | --- | --- |
-| `GET /api/cart` | JWT | Returns authenticated user's cart with backend-computed `subtotal`, `taxes` (5%), `deliveryFee` (₹40 under ₹500, ₹0 >= ₹500), `total`, and `etaMinutes`. |
-| `POST /api/cart/items` | JWT | Adds `{ dishId, quantity, replaceCart? }`. Enforces open restaurant status (`409`), diet & Jain rules (`422`), and allergen safety (`422`). |
-| `PUT /api/cart/items/:itemId` | JWT | Updates quantity (`0` deletes item); enforces item ownership (`403` across users) and safety revalidation. |
-| `DELETE /api/cart/items/:itemId` | JWT | Removes item owned by authenticated user (`403` across users). |
-| `DELETE /api/cart` | JWT | Clears all items in the authenticated user's cart. |
-
-### Order Foundation & Lifecycle
-Supported `OrderStatus` values: `PLACED` -> `ACCEPTED` -> `PREPARING` -> `OUT_FOR_DELIVERY` -> `DELIVERED`, or `CANCELLED`.
-
-| Method & Endpoint | Auth | Description |
-| --- | --- | --- |
-| `POST /api/orders/preview` | JWT | Validates non-empty cart, availability, diet, allergens, and budget; returns itemized preview and CSPRNG `confirmationId` whose SHA-256 hash is stored bound to user & cart snapshot (`5m` TTL). |
-| `POST /api/orders` | JWT | Requires `confirmationId`; rejects invalid/expired/used/cross-user/mutated-cart requests; atomically consumes confirmation and creates `Order` (`PLACED`) + `OrderStatusHistory`. |
-| `GET /api/orders` | JWT | Lists orders owned by the authenticated user. |
-| `GET /api/orders/:id` | JWT | Fetches order details and `statusHistory` (strict `403` ownership check). |
-| `POST /api/orders/:id/cancel` | JWT | Cancels owned orders in `PLACED` or `ACCEPTED` state (`409 ORDER_NOT_CANCELLABLE` once `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, or `CANCELLED`). |
-| `POST /api/orders/:id/simulate` | JWT | Deterministic simulator advancing order state along `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` for testing. |
-
----
-
-## Deterministic ETA & Safety Guardrails
-
-- **Delivery ETA**: `etaMinutes = prepMinutes + max(5, round(distanceKm * 2.5) + 4)`, using Haversine distance when user coordinates exist and deterministic city centroids (`CITY_CENTROIDS`) otherwise.
-- **Diet & Allergen Enforcement**: Runs in backend domain functions (`validateDiet`, `validateJainEligibility`, `validateAllergens`, `validateBudget`, `validateRestaurantAvailability`, `calculateDeliveryETA`, `calculateCartTotal`) inside `add_to_cart`, `preview_order`, and `place_order`. Dishes with unverified allergen flags (`allergensVerified: false`), missing allergen arrays, or untracked user allergen categories are always treated as unsafe.
-
----
-
-## MCP Server (Streamable HTTP) — `/mcp`
-
-Twiggy Genie exposes an official `@modelcontextprotocol/sdk` Streamable HTTP endpoint at:
-
-```text
-https://YOUR-MCP-DOMAIN/mcp
+**Windows PowerShell:**
+```powershell
+Copy-Item .env.example .env
 ```
 
-Supporting `POST` (initialize, `tools/list`, `tools/call`, notifications), `GET` (SSE notification stream with `Mcp-Session-Id`), and `DELETE` (session termination), backed by PostgreSQL (`mcp_sessions`, configurable `MCP_SESSION_TTL_MINUTES`, default `30` minutes) so sessions survive worker restarts and multi-instance/serverless routing, exposing **strictly** the 8 tools:
-`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. See [MCP_PRODUCTION_READINESS.md](file:///c:/Users/vigne/Downloads/TwiggyGenie/MCP_PRODUCTION_READINESS.md) for deployment architecture and cross-request session verification.
+**Linux / macOS:**
+```bash
+cp .env.example .env
+```
 
-### 1. Obtain a Bearer Token (`POST /api/eval/token`)
+Edit `.env` to set `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API_KEY`, `GEMINI_MODEL`, and optional `MCP_SESSION_TTL_MINUTES`.
+
+### 2. Start PostgreSQL, Migrate & Seed
 
 ```bash
-curl -s -X POST https://YOUR-MCP-DOMAIN/api/eval/token \
-  -H "Content-Type: application/json" \
-  -d '{
-    "diet": "veg",
-    "allergens": ["peanuts"],
-    "city": "Hyderabad",
-    "budget": 500
-  }'
+docker compose up -d --wait
+npm install
+npx prisma generate
+npx prisma migrate deploy
+npm run db:seed
+npm run nutrition:enrich
 ```
 
-Response:
-```json
-{
-  "token": "JWT_TOKEN"
-}
-```
-
-Use `Authorization: Bearer JWT_TOKEN` on every `/mcp` request.
-
-### 2. Claude Desktop Configuration Example
-
-In `claude_desktop_config.json` (using `mcp-remote` for Streamable HTTP + Bearer Auth):
-
-```json
-{
-  "mcpServers": {
-    "twiggy-genie": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://YOUR-MCP-DOMAIN/mcp",
-        "--header",
-        "Authorization: Bearer ${TWIGGY_MCP_TOKEN}"
-      ],
-      "env": {
-        "TWIGGY_MCP_TOKEN": "JWT_TOKEN"
-      }
-    }
-  }
-}
-```
-
-### 3. Cursor Configuration Example
-
-In `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "twiggy-genie": {
-      "url": "https://YOUR-MCP-DOMAIN/mcp",
-      "headers": {
-        "Authorization": "Bearer JWT_TOKEN"
-      }
-    }
-  }
-}
-```
-
-### 4. Verify with MCP Inspector
-
-Run end-to-end automated MCP Inspector CLI checks against a freshly built Next.js server:
+### 3. Verify & Run
 
 ```bash
+npm run typecheck
+npm test
+npm run db:verify
+npm run dev
+```
+
+Open `http://localhost:3000` (or the next free port logged by Next.js).
+
+---
+
+## Environment Variables
+
+| Variable | Required | Default / Example | Description |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | `postgresql://postgres:postgres_twiggy@localhost:5434/twiggy_genie?schema=public` | PostgreSQL 16 connection string |
+| `JWT_SECRET` | Yes | 32+ char CSPRNG secret | Signing secret for HS256 JWT tokens across REST APIs and `/mcp` |
+| `GEMINI_API_KEY` | Yes (live AI) | Server-side key | Google Gemini API credential (`@google/genai`); never exposed with `NEXT_PUBLIC_` |
+| `GEMINI_MODEL` | Optional | `gemini-3.5-flash-lite` | Model name used by `src/agent/genie-agent.ts` |
+| `MCP_SESSION_TTL_MINUTES` | Optional | `30` | Idle expiration (in minutes) for PostgreSQL-backed `/mcp` sessions |
+| `ADMIN_API_KEY` | Optional (Required in prod for admin routes) | Secret token | Required in `x-admin-key` header for merchant/admin order status updates (`POST /api/orders/:id/status`), production order simulation, and nutrition ingestion (`POST /api/nutrition`) |
+| `ENABLE_ORDER_SIMULATOR` | Optional | `false` | When `true` in production, allows authenticated demo order progression via `POST /api/orders/:id/simulate` (disabled by default in production unless `ADMIN_API_KEY` is provided) |
+| `USDA_FDC_API_KEY` | Optional | USDA FDC key | Enables live [USDA FoodData Central](https://fdc.nal.usda.gov/api-guide.html) lookups during `npm run nutrition:enrich` |
+
+---
+
+## MCP Documentation
+
+Twiggy Genie implements Streamable HTTP (`/mcp` for `POST`, `GET`, `DELETE`) via the official `@modelcontextprotocol/sdk`, authenticates every request using `Authorization: Bearer <TOKEN>`, stores zero credentials in session rows, and persists active session state in PostgreSQL (`mcp_sessions`) with sliding TTL and cross-instance cold-worker rehydration.
+
+Exposed tools (strictly these 8 names):
+1. `search_restaurants`
+2. `get_menu`
+3. `add_to_cart`
+4. `view_cart`
+5. `preview_order`
+6. `place_order`
+7. `track_order`
+8. `cancel_order`
+
+Full configuration for `POST /api/eval/token`, Claude Desktop, Cursor, and MCP Inspector is in [docs/MCP.md](docs/MCP.md) and [MCP_PRODUCTION_READINESS.md](MCP_PRODUCTION_READINESS.md).
+
+---
+
+## API & Security Documentation
+
+- **Commerce & Chat API Reference**: Full endpoint table, payloads, HTTP status codes, and ownership rules moved to [docs/API.md](docs/API.md).
+- **Security Controls**: Details on JWT/bcrypt auth, per-user IDOR guards, 4-diet & 7-allergen enforcement, unknown-allergen rejection, inclusive spend-cap validation, snapshot replay protection, prompt-injection isolation, and XSS-safe Markdown rendering live in [docs/SECURITY.md](docs/SECURITY.md).
+
+---
+
+## Evaluation Results
+
+| Verification Mode | Model / Scope | Result | Key Metrics |
+| --- | --- | --- | --- |
+| **Live Gemini 40-Intent Eval** (`npm run eval`) | `gemini-3.5-flash-lite` + real `/api/eval/token`, MCP & PostgreSQL | **Historical `39 / 40` passed (`97.5%`)** | Intent #5 resolved & passing (`8` tools, double confirmation enforced); `0` diet, allergen, unconfirmed-order, or prompt-injection violations; `150` tool calls; `32,332 ms` avg latency (with `4.2s`/call Free-Tier pacing); `1,110,060` tokens (`$0.170615`); Intent `#1` failed (`₹326 > ₹300`) prior to deterministic spend-cap fix — **`40 / 40` is not claimed** until a full live re-evaluation confirms it |
+| **Deterministic Code Budget & Security Fixes** (post-eval) | Code-enforced `SPEND_CAP_EXCEEDED`, tax + delivery math, admin lifecycle auth, exact paise group discount | **Verified in unit/integration tests** | Full live `npm run eval` rerun pending Gemini Free Tier daily quota availability (`429`, `500` RPD limit) |
+| **Automated Vitest Suite** (`npm test`) | Isolated `twiggy_genie_test` PostgreSQL DB + scripted agent & `jsdom` UI | **`16 / 16` files, `75 / 75` tests passed** | Covers auth, admin-only status transitions, group invite/discount consistency, diet/allergen/closed guardrails, cross-instance MCP persistence, spend caps, order cancellation, ratings, receipts, voice UI, nutrition, reorder, taste profile, and maps |
+
+See [PHASE6_REPORT.md](PHASE6_REPORT.md) for the full per-intent breakdown.
+
+---
+
+## Testing & Verification Commands
+
+```bash
+npm run typecheck
+npm test
 npm run build
+npm run db:verify
 npx tsx scripts/verify-mcp-inspector.ts
 ```
 
----
+Optional live Gemini evaluation (requires `GEMINI_API_KEY` and available quota):
 
-## Genie AI Agent & Chat API (Phase 4)
-
-- **Architecture**: `src/agent/` (`genie-agent.ts`, `system-prompt.ts`, `tool-executor.ts`, `conversation-memory.ts`, `intent-parser.ts`, `guardrails.ts`) connects Google Gemini (`@google/genai`, configured default `gemini-3.5-flash-lite`) directly to the 8 official MCP tools over `InMemoryTransport` while enforcing backend safety, prompt-injection isolation (`<untrusted_restaurant_data>`), per-turn `get_menu` result caching, a bounded `MAX_TOOL_LOOP_ITERATIONS = 12` safety ceiling, and two-turn / ₹2,000+ confirmation state in code.
-- **Endpoints**:
-  - `POST /api/chat`: Multi-turn conversational ordering with SSE streaming (`event: status | tool_call | tool_result | delta | done | error`) or JSON (`stream: false`). Fails closed (`503 MODEL_UNAVAILABLE`) when `GEMINI_API_KEY` is absent.
-  - `GET / POST /api/chat/conversations`: List or create user-scoped conversations.
-  - `GET / DELETE /api/chat/conversations/:id`: Fetch full message + tool-trace history (across browser refreshes) or delete a conversation (`403 FORBIDDEN` across users).
-- **40-Intent Evaluation Suite (`evals/`)**:
-  ```bash
-  GEMINI_API_KEY=... npm run eval
-  ```
-  Executes all 40 scenarios in [intents.json](file:///c:/Users/vigne/Downloads/TwiggyGenie/data/intents.json) through real `/api/eval/token` users and MCP tools, writing machine-readable latency, token, cost, and constraint-violation metrics to `evals/results/latest.json` (gitignored). See [PHASE6_REPORT.md](file:///c:/Users/vigne/Downloads/TwiggyGenie/PHASE6_REPORT.md) for full run metrics (`39/40` passed on `gemini-3.5-flash-lite`, Intent #5 resolved and passing).
+```bash
+npm run eval
+```
 
 ---
 
-## Genie AI Web Application UI (Phase 5)
+## Deployment
 
-- **Three-Pane Responsive Workspace** (`/`):
-  - **Left Sidebar**: Twiggy Genie branding, `+ New chat`, persistent conversation list with delete support, user dietary/city profile modal (`PUT /api/auth/profile`), and logout (`POST /api/auth/logout`).
-  - **Main Chat Workspace**: Auth gate (`Sign in` / `Create account` with diet, 7-allergen selector, city, budget, delivery address), tailored welcome prompts, live SSE streaming bubbles, readable tool-activity timeline (`Searching restaurants`, `Getting menus`, `Adding items`, `Viewing cart`, `Previewing order`, `Placing order`, `Tracking order`), error retry controls, and explicit confirmation prompts (`> ₹2,000` double-check notice).
-  - **Right-Side Live Cart Panel**: Authoritative restaurant open/closed status, item quantities (`+`/`−`/remove), `Subtotal`, `Taxes (GST 5%)`, `Delivery fee`, `Total`, delivery ETA, `Preview order` (`POST /api/orders/preview`), and latest order status card.
-  - **Mobile Responsive Drawers**: Compact header controls open accessible slide-over drawers for Conversations (`Menu`) and Cart (`Cart`).
+Full managed PostgreSQL, migration, build, health-check, and multi-request `/mcp` deployment steps live in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ---
 
-## Demo Login, Testing & Deployment Guide
+## Documentation Links
 
-### Demo Account / Quick Start
-1. Start the database and seed the dataset (`docker compose up -d --wait && npx prisma migrate deploy && npm run db:seed`), then launch `npm run dev` (or `npm run build && npm run start`).
-2. Open `http://localhost:3000`, switch to the **Create account** tab, and register with your chosen email, password (min 8 chars), city, diet (`veg` \| `jain` \| `eggetarian` \| `nonveg`), allergens, and budget, **or** mint a headless evaluation JWT via `POST /api/eval/token`.
+- [ARCHITECTURE.md](ARCHITECTURE.md)
+- [MCP_PRODUCTION_READINESS.md](MCP_PRODUCTION_READINESS.md)
+- [docs/API.md](docs/API.md)
+- [docs/MCP.md](docs/MCP.md)
+- [docs/SECURITY.md](docs/SECURITY.md)
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- [docs/VOICE_ORDER_AGENT.md](docs/VOICE_ORDER_AGENT.md)
+- [docs/NUTRITION_INTELLIGENCE.md](docs/NUTRITION_INTELLIGENCE.md)
+- [docs/SMART_REORDER.md](docs/SMART_REORDER.md)
+- [docs/BILL_SPLITTING.md](docs/BILL_SPLITTING.md)
+- [docs/NUTRITION_ASSISTANT.md](docs/NUTRITION_ASSISTANT.md)
+- [docs/TASTE_PROFILE.md](docs/TASTE_PROFILE.md)
+- [docs/DISH_COMPARISON.md](docs/DISH_COMPARISON.md)
+- [PHASE6_REPORT.md](PHASE6_REPORT.md)
 
-### Test Commands
-- **TypeScript check across all workspaces**: `npm run typecheck`
-- **All unit & integration suites (isolated `twiggy_genie_test` DB)**: `npm test`
-- **Idempotent dataset verification**: `npm run db:verify`
-- **Production Next.js build**: `npm run build`
-- **MCP Inspector CLI end-to-end check**: `npx tsx scripts/verify-mcp-inspector.ts`
-- **Live Gemini 40-intent evaluation (requires `GEMINI_API_KEY`)**: `npm run eval`
+---
 
-### Production Deployment Checklist
-1. Provision managed PostgreSQL 16+ and set production `DATABASE_URL` and a 256-bit `JWT_SECRET`.
-2. Add your private server-side `GEMINI_API_KEY`, optional `GEMINI_MODEL` (defaults to `gemini-3.5-flash-lite`), and optional `MCP_SESSION_TTL_MINUTES` (defaults to `30`) — never prefix secrets with `NEXT_PUBLIC_`.
-3. Run `npx prisma migrate deploy && npm run db:seed && npm run build && npm run start`.
-4. Verify `GET /api/health` returns `{ ok: true, restaurants: 120, dishes: 3000 }` and verify multi-request `/mcp` sessions (`initialize` -> `tools/list` -> `DELETE`) using authenticated requests (see [MCP_PRODUCTION_READINESS.md](file:///c:/Users/vigne/Downloads/TwiggyGenie/MCP_PRODUCTION_READINESS.md)).
+## License
+
+The Twiggy Genie application source code (`src/`, `packages/`, `prisma/`, `tests/`, `evals/`, `scripts/`, and project documentation) is licensed under the [MIT License](LICENSE) (`Copyright (c) 2026 K Vignesh`).
+
+**Third-Party & Challenge Dataset Disclaimer**: The MIT License applies strictly to the original application source code in this repository. The official India AI Open Round 2 dataset under `data/` (`restaurants.*`, `dishes.*`, `intents.json`, `data/README.md`), third-party food photography assets in `public/images/dishes/` (`CC0`, `CC BY`, `CC BY-SA`, `GFDL`, Public Domain — documented in [data/dish-images.json](data/dish-images.json) and [reports/dish-image-report.md](reports/dish-image-report.md)), and third-party packages or external APIs remain subject to their respective licenses and challenge terms.

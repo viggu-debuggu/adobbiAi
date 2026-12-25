@@ -10,7 +10,16 @@ export async function POST(request: NextRequest) {
     const user = await requireAuthenticatedUser(request);
     const body = await request.json();
     const parsed = AddCartItemRequestSchema.parse(body);
-    const cart = await addCartItem(user, parsed);
+    const cart = await addCartItem(
+      user,
+      parsed,
+      parsed.orderDiet
+        ? {
+            effectiveDiet: parsed.orderDiet,
+            confirmJainOverride: parsed.confirmJainOverride,
+          }
+        : undefined
+    );
     return apiSuccess({ cart }, 201);
   } catch (error) {
     return handleRouteError(error);

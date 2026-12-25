@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PrismaClient, VegType } from "@prisma/client";
+import { resolveDishImageUrl } from "../src/lib/dish-images";
 import {
   ALLERGEN_CATEGORIES,
   DishRecord,
@@ -292,6 +293,7 @@ export async function runDatasetImport(): Promise<{
             price: d.price,
             prepMinutes: d.prep_minutes,
             rating: d.rating,
+            imageUrl: resolveDishImageUrl(d.name),
           },
           create: {
             id: d.id,
@@ -304,11 +306,15 @@ export async function runDatasetImport(): Promise<{
             price: d.price,
             prepMinutes: d.prep_minutes,
             rating: d.rating,
+            imageUrl: resolveDishImageUrl(d.name),
           },
         })
       )
     );
   }
+
+  // Note: Dish nutrition is NOT mocked here. Run `npm run nutrition:enrich` for
+  // USDA FoodData Central / documented recipe-based nutrition enrichment.
 
   const [restaurantCount, dishCount] = await Promise.all([
     prisma.restaurant.count(),

@@ -20,6 +20,7 @@ export interface CartSnapshotInput {
   restaurantId: string;
   deliveryAddress: string;
   totalAmount: number;
+  discountPaise?: number;
   items: Array<{
     dishId: string;
     quantity: number;
@@ -33,6 +34,9 @@ export function computeCartSnapshotHash(input: CartSnapshotInput): string {
     restaurantId: input.restaurantId,
     deliveryAddress: input.deliveryAddress.trim(),
     totalAmount: input.totalAmount,
+    ...(input.discountPaise && input.discountPaise > 0
+      ? { discountPaise: input.discountPaise }
+      : {}),
     items: [...input.items]
       .map((i) => ({
         dishId: i.dishId,

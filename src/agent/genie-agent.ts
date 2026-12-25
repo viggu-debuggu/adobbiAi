@@ -9,6 +9,7 @@ import {
 } from "./conversation-memory";
 import { redactSecrets } from "./guardrails";
 import { extractIntentSignals } from "./intent-parser";
+import { buildVerifiedIntelligenceContext } from "./intelligence-context";
 import { buildGenieSystemPrompt } from "./system-prompt";
 import {
   createMcpToolExecutor,
@@ -168,6 +169,7 @@ export interface RunGenieAgentParams {
   userId: string;
   conversationId?: string;
   message: string;
+  language?: "hi-IN" | "en-IN" | "hinglish";
   modelClient?: GenieModelClient;
   onEvent?: (event: AgentStreamEvent) => void;
 }
@@ -175,8 +177,6 @@ export interface RunGenieAgentParams {
 export async function runGenieAgentTurn(params: RunGenieAgentParams) {
   const startedAt = Date.now();
   const { userId, message, onEvent } = params;
-
-  onEvent?.({ type: "status", message: "Understanding request..." });
 
   const user = await loadAuthenticatedUserById(userId);
   const conversation = params.conversationId
@@ -193,12 +193,42 @@ export async function runGenieAgentTurn(params: RunGenieAgentParams) {
     message
   );
 
+  if (params.language) {
+    state.preferredLanguage = params.language;
+  } else if (!state.preferredLanguage) {
+    state.preferredLanguage = "hi-IN";
+  }
+
+  onEvent?.({
+    type: "status",
+    message:
+      state.preferredLanguage === "hi-IN"
+        ? "अनुरोध समझा जा रहा है..."
+        : "Understanding request...",
+  });
+
   const signals = extractIntentSignals(message, {
     hasPriorMessages: priorMessages.length > 0,
     hasCartItems: state.observedDishIds.length > 0,
   });
 
   const modelClient = params.modelClient ?? createGeminiModelClient();
+
+  const intelligenceContext = await buildVerifiedIntelligenceContext(
+    user,
+    message,
+    signals,
+    state,
+    currentTurnIndex
+  );
+
+  const systemInstruction = buildGenieSystemPrompt({
+    user,
+    signals,
+    state,
+    intelligenceContext,
+    language: state.preferredLanguage ?? "hi-IN",
+  });
 
   const mcpExecutor = await createMcpToolExecutor({
     userId: user.id,
@@ -225,12 +255,6 @@ export async function runGenieAgentTurn(params: RunGenieAgentParams) {
     contents.push({
       role: "user",
       parts: [{ text: message }],
-    });
-
-    const systemInstruction = buildGenieSystemPrompt({
-      user,
-      signals,
-      state,
     });
 
     let finalReply = "";

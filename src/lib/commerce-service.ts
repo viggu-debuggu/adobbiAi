@@ -17,20 +17,31 @@ import {
   verifyPassword,
 } from "./auth";
 import { prisma } from "./db";
+import { resolveDishImageUrl } from "./dish-images";
 import { DomainError } from "./errors";
-import { calculateDeliveryETA } from "./eta";
 import {
+  calculateDeliveryETA,
+  haversineDistanceKm,
+  resolveCityCentroid,
+} from "./eta";
+import {
+  aggregateCartOrOrderNutrition,
+  formatDishNutrition,
+  type FormattedDishNutrition,
+  type NutritionAggregateSummary,
+} from "./nutrition-service";
+import { notifyGroupParticipantsForOrderInTx } from "./notifications";
+import { emitOrderStatusEvent } from "./order-events";
+import {
+  applyDiscountPaiseToTotals,
   calculateCartTotal,
   calculateMaxAffordableSubtotal,
   calculateMaxAffordableUnitPrice,
 } from "./pricing";
 import {
   validateBudget,
-  validateDiet,
   validateDishSafetyForUser,
-  validateJainEligibility,
   validateRestaurantAvailability,
-  validateAllergens,
 } from "./safety";
 import {
   computeCartSnapshotHash,
@@ -40,7 +51,11 @@ import {
 } from "./security";
 
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
-const CANCELLABLE_STATUSES = new Set<OrderStatus>(["PLACED", "ACCEPTED"]);
+const CANCELLABLE_STATUSES = new Set<OrderStatus>([
+  "PLACED",
+  "CONFIRMED",
+  "ACCEPTED",
+]);
 
 function assertValidResult(result: {
   valid: boolean;
@@ -334,7 +349,9 @@ export async function searchRestaurants(
   const restaurants = await prisma.restaurant.findMany({
     where,
     include: {
-      dishes: true,
+      dishes: {
+        include: { nutrition: true },
+      },
     },
     orderBy: [{ rating: "desc" }, { id: "asc" }],
   });
@@ -415,12 +432,17 @@ export async function searchRestaurants(
       etaRangeMinutes: { min: minEta, max: maxEta },
       minDishPrice: minPrice,
       matchingDishCount: etaMatchingDishes.length,
-      matchingDishes: etaMatchingDishes.slice(0, 5).map((d) => ({
+      matchingDishes: etaMatchingDishes.slice(0, 12).map((d) => ({
         id: d.id,
         name: d.name,
         price: d.price,
         vegType: d.vegType,
+        jainFriendly: d.jainFriendly,
+        allergens: d.allergens,
+        allergensVerified: d.allergensVerified,
         prepMinutes: d.prepMinutes,
+        imageUrl: resolveDishImageUrl(d.name, d.imageUrl),
+        nutrition: formatDishNutrition(d.nutrition),
       })),
     });
   }
@@ -498,6 +520,7 @@ export interface MenuFilters {
   maxPrice?: number;
   spiceLevel?: number;
   respectProfile?: boolean;
+  effectiveDiet?: DietPreference;
 }
 
 export async function getRestaurantMenu(
@@ -509,6 +532,7 @@ export async function getRestaurantMenu(
     where: { id: restaurantId },
     include: {
       dishes: {
+        include: { nutrition: true },
         orderBy: { id: "asc" },
       },
     },
@@ -557,7 +581,7 @@ export async function getRestaurantMenu(
       });
       const safety = userPrefs
         ? validateDishSafetyForUser(dish, restaurant, {
-            diet: userPrefs.diet as DietPreference,
+            diet: (filters.effectiveDiet ?? userPrefs.diet) as DietPreference,
             allergens: userPrefs.allergens,
           })
         : null;
@@ -574,6 +598,8 @@ export async function getRestaurantMenu(
         price: dish.price,
         prepMinutes: dish.prepMinutes,
         rating: dish.rating,
+        imageUrl: resolveDishImageUrl(dish.name, dish.imageUrl),
+        nutrition: formatDishNutrition(dish.nutrition),
         estimatedEtaMinutes: eta.etaMinutes,
         ...(safety
           ? {
@@ -608,7 +634,7 @@ export async function getUserCart(user: AuthenticatedUser) {
     include: {
       restaurant: true,
       items: {
-        include: { dish: true },
+        include: { dish: { include: { nutrition: true } } },
         orderBy: { id: "asc" },
       },
     },
@@ -622,12 +648,27 @@ export async function getUserCart(user: AuthenticatedUser) {
       subtotal: 0,
       taxes: 0,
       deliveryFee: 0,
+      discountAmount: 0,
+      discountPaise: 0,
       total: 0,
+      totalPaise: 0,
       itemCount: 0,
       etaMinutes: null,
       etaBreakdown: null,
+      nutritionSummary: aggregateCartOrOrderNutrition([]),
     };
   }
+
+  const linkedOpenGroup = cart.groupOrderId
+    ? await prisma.groupOrder.findFirst({
+        where: {
+          id: cart.groupOrderId,
+          organizerId: user.id,
+          finalizedOrderId: null,
+        },
+        select: { discountPaise: true },
+      })
+    : null;
 
   const defaultAddr =
     user.addresses.find((a) => a.isDefault) ?? user.addresses[0] ?? null;
@@ -637,6 +678,10 @@ export async function getUserCart(user: AuthenticatedUser) {
       unitPrice: item.dish.price,
       quantity: item.quantity,
     }))
+  );
+  const discounted = applyDiscountPaiseToTotals(
+    totals,
+    linkedOpenGroup?.discountPaise ?? 0
   );
 
   const maxPrepMinutes = Math.max(
@@ -652,17 +697,9 @@ export async function getUserCart(user: AuthenticatedUser) {
     userCity: defaultAddr?.city ?? user.profile?.defaultCity ?? cart.restaurant.city,
   });
 
-  return {
-    cartId: cart.id,
-    restaurant: {
-      id: cart.restaurant.id,
-      name: cart.restaurant.name,
-      city: cart.restaurant.city,
-      cuisine: cart.restaurant.cuisine,
-      isOpen: cart.restaurant.isOpen,
-      openHours: cart.restaurant.openHours,
-    },
-    items: cart.items.map((item) => ({
+  const formattedItems = cart.items.map((item) => {
+    const nutrition = formatDishNutrition(item.dish.nutrition);
+    return {
       id: item.id,
       dishId: item.dish.id,
       name: item.dish.name,
@@ -673,14 +710,41 @@ export async function getUserCart(user: AuthenticatedUser) {
       quantity: item.quantity,
       lineTotal: item.dish.price * item.quantity,
       prepMinutes: item.dish.prepMinutes,
-    })),
+      imageUrl: resolveDishImageUrl(item.dish.name, item.dish.imageUrl),
+      nutrition,
+    };
+  });
+
+  const nutritionSummary = aggregateCartOrOrderNutrition(
+    formattedItems.map((i) => ({
+      dishName: i.name,
+      quantity: i.quantity,
+      nutrition: i.nutrition,
+    }))
+  );
+
+  return {
+    cartId: cart.id,
+    restaurant: {
+      id: cart.restaurant.id,
+      name: cart.restaurant.name,
+      city: cart.restaurant.city,
+      cuisine: cart.restaurant.cuisine,
+      isOpen: cart.restaurant.isOpen,
+      openHours: cart.restaurant.openHours,
+    },
+    items: formattedItems,
     subtotal: totals.subtotal,
     taxes: totals.taxes,
     deliveryFee: totals.deliveryFee,
-    total: totals.total,
+    discountAmount: discounted.discountInr,
+    discountPaise: discounted.discountPaise,
+    total: discounted.finalTotalInr,
+    totalPaise: discounted.finalTotalPaise,
     itemCount: totals.itemCount,
     etaMinutes: etaBreakdown.etaMinutes,
     etaBreakdown,
+    nutritionSummary,
   };
 }
 
@@ -688,10 +752,34 @@ export async function getUserCart(user: AuthenticatedUser) {
  * Simulates an add/update/remove cart mutation against an explicit inclusive
  * total budget cap (including 5% GST and delivery fees) without mutating DB.
  */
+export interface OrderDietOverrideOptions {
+  effectiveDiet?: DietPreference;
+  confirmJainOverride?: boolean;
+}
+
+export function resolveEffectiveOrderDiet(
+  profileDiet: DietPreference,
+  override?: OrderDietOverrideOptions
+): DietPreference {
+  const requested = override?.effectiveDiet;
+  if (!requested || requested === profileDiet) {
+    return profileDiet;
+  }
+  if (profileDiet === "jain" && requested !== "jain" && !override?.confirmJainOverride) {
+    throw new DomainError(
+      "JAIN_ORDER_CONFLICT",
+      "Your profile follows Jain dietary restrictions. Please explicitly confirm switching this order's dietary preference away from Jain before proceeding with non-Jain or non-vegetarian items.",
+      409
+    );
+  }
+  return requested;
+}
+
 export async function checkCartSpendCapForUser(
   user: AuthenticatedUser,
   input: AddCartItemRequest,
-  maxTotalBudget: number
+  maxTotalBudget: number,
+  dietOptions?: OrderDietOverrideOptions
 ): Promise<void> {
   const dish = await prisma.dish.findUnique({
     where: { id: input.dishId },
@@ -705,7 +793,10 @@ export async function checkCartSpendCapForUser(
     );
   }
 
-  const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
+  const userDiet = resolveEffectiveOrderDiet(
+    (user.preferences?.diet ?? "veg") as DietPreference,
+    dietOptions
+  );
   const userAllergens = user.preferences?.allergens ?? [];
   assertValidResult(
     validateDishSafetyForUser(dish, dish.restaurant, {
@@ -783,7 +874,8 @@ export async function checkCartSpendCapForUser(
 
 export async function addCartItem(
   user: AuthenticatedUser,
-  input: AddCartItemRequest
+  input: AddCartItemRequest,
+  dietOptions?: OrderDietOverrideOptions
 ) {
   const dish = await prisma.dish.findUnique({
     where: { id: input.dishId },
@@ -797,7 +889,10 @@ export async function addCartItem(
     );
   }
 
-  const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
+  const userDiet = resolveEffectiveOrderDiet(
+    (user.preferences?.diet ?? "veg") as DietPreference,
+    dietOptions
+  );
   const userAllergens = user.preferences?.allergens ?? [];
 
   assertValidResult(
@@ -830,10 +925,13 @@ export async function addCartItem(
       await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
     }
 
-    if (cart.restaurantId !== dish.restaurantId) {
+    if (cart.restaurantId !== dish.restaurantId || input.replaceCart) {
       await tx.cart.update({
         where: { id: cart.id },
-        data: { restaurantId: dish.restaurantId },
+        data: {
+          restaurantId: dish.restaurantId,
+          ...(input.replaceCart ? { groupOrderId: null } : {}),
+        },
       });
     }
 
@@ -856,7 +954,7 @@ export async function addCartItem(
       if (remaining === 0) {
         await tx.cart.update({
           where: { id: cart.id },
-          data: { restaurantId: null },
+          data: { restaurantId: null, groupOrderId: null },
         });
       }
       return;
@@ -964,7 +1062,7 @@ export async function removeCartItem(user: AuthenticatedUser, itemId: string) {
     if (remaining === 0) {
       await tx.cart.update({
         where: { id: item.cartId },
-        data: { restaurantId: null },
+        data: { restaurantId: null, groupOrderId: null },
       });
     }
   });
@@ -981,11 +1079,97 @@ export async function clearUserCart(user: AuthenticatedUser) {
       prisma.cartItem.deleteMany({ where: { cartId: cart.id } }),
       prisma.cart.update({
         where: { id: cart.id },
-        data: { restaurantId: null },
+        data: { restaurantId: null, groupOrderId: null },
       }),
     ]);
   }
   return getUserCart(user);
+}
+
+async function validateCartSafetyWithGroupContext(
+  tx: Prisma.TransactionClient | typeof prisma,
+  cart: {
+    userId: string;
+    groupOrderId: string | null;
+    restaurant: { id: string; name: string; isOpen: boolean };
+    items: Array<{
+      dishId: string;
+      quantity: number;
+      dish: {
+        id: string;
+        name: string;
+        vegType: "veg" | "egg" | "nonveg";
+        jainFriendly: boolean;
+        allergens: string[];
+        allergensVerified: boolean;
+      };
+    }>;
+  },
+  organizerDiet: DietPreference,
+  organizerAllergens: string[]
+) {
+  const groupQtyByDish = new Map<
+    string,
+    Array<{
+      quantity: number;
+      diet: DietPreference;
+      allergens: string[];
+    }>
+  >();
+
+  if (cart.groupOrderId) {
+    const group = await tx.groupOrder.findFirst({
+      where: {
+        id: cart.groupOrderId,
+        organizerId: cart.userId,
+        status: "FINALIZED",
+      },
+      include: {
+        participants: {
+          where: { isActive: true },
+          include: { user: { include: { preferences: true } } },
+        },
+        items: true,
+      },
+    });
+    if (group) {
+      const partMap = new Map(group.participants.map((p) => [p.id, p]));
+      for (const gi of group.items) {
+        const part = partMap.get(gi.participantId);
+        if (!part) continue;
+        const pDiet = (part.dietPreference ??
+          part.user?.preferences?.diet ??
+          "veg") as DietPreference;
+        const pAllergens = part.user?.preferences?.allergens ?? [];
+        const list = groupQtyByDish.get(gi.dishId) ?? [];
+        list.push({ quantity: gi.quantity, diet: pDiet, allergens: pAllergens });
+        groupQtyByDish.set(gi.dishId, list);
+      }
+    }
+  }
+
+  for (const item of cart.items) {
+    const allocations = groupQtyByDish.get(item.dishId) ?? [];
+    let coveredQty = 0;
+    for (const alloc of allocations) {
+      assertValidResult(
+        validateDishSafetyForUser(item.dish, cart.restaurant, {
+          diet: alloc.diet,
+          allergens: alloc.allergens,
+        })
+      );
+      coveredQty += alloc.quantity;
+    }
+
+    if (item.quantity > coveredQty) {
+      assertValidResult(
+        validateDishSafetyForUser(item.dish, cart.restaurant, {
+          diet: organizerDiet,
+          allergens: organizerAllergens,
+        })
+      );
+    }
+  }
 }
 
 function resolveDeliveryAddress(
@@ -1027,7 +1211,8 @@ function resolveDeliveryAddress(
 
 export async function previewOrderForUser(
   user: AuthenticatedUser,
-  deliveryAddressOverride?: string
+  deliveryAddressOverride?: string,
+  dietOptions?: OrderDietOverrideOptions
 ) {
   const cart = await prisma.cart.findUnique({
     where: { userId: user.id },
@@ -1050,14 +1235,38 @@ export async function previewOrderForUser(
 
   assertValidResult(validateRestaurantAvailability(cart.restaurant));
 
-  const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
+  const userDiet = resolveEffectiveOrderDiet(
+    (user.preferences?.diet ?? "veg") as DietPreference,
+    dietOptions
+  );
   const userAllergens = user.preferences?.allergens ?? [];
-  for (const item of cart.items) {
-    assertValidResult(
-      validateDishSafetyForUser(item.dish, cart.restaurant, {
-        diet: userDiet,
-        allergens: userAllergens,
+  await validateCartSafetyWithGroupContext(
+    prisma,
+    {
+      userId: user.id,
+      groupOrderId: cart.groupOrderId,
+      restaurant: cart.restaurant,
+      items: cart.items,
+    },
+    userDiet,
+    userAllergens
+  );
+
+  const linkedGroup = cart.groupOrderId
+    ? await prisma.groupOrder.findFirst({
+        where: {
+          id: cart.groupOrderId,
+          organizerId: user.id,
+          finalizedOrderId: null,
+        },
+        select: { id: true, discountPaise: true },
       })
+    : null;
+  if (cart.groupOrderId && !linkedGroup) {
+    throw new DomainError(
+      "GROUP_ALREADY_ORDERED",
+      "This group order has already been placed; group discount cannot be applied twice",
+      409
     );
   }
 
@@ -1066,6 +1275,10 @@ export async function previewOrderForUser(
       unitPrice: i.dish.price,
       quantity: i.quantity,
     }))
+  );
+  const discounted = applyDiscountPaiseToTotals(
+    totals,
+    linkedGroup?.discountPaise ?? 0
   );
 
   const addressInfo = resolveDeliveryAddress(user, deliveryAddressOverride);
@@ -1087,7 +1300,8 @@ export async function previewOrderForUser(
     userId: user.id,
     restaurantId: cart.restaurant.id,
     deliveryAddress: addressInfo.addressLine,
-    totalAmount: totals.total,
+    totalAmount: discounted.finalTotalInr,
+    discountPaise: discounted.discountPaise,
     items: cart.items.map((i) => ({
       dishId: i.dishId,
       quantity: i.quantity,
@@ -1096,7 +1310,7 @@ export async function previewOrderForUser(
   });
 
   const budgetCheck = validateBudget(
-    totals.total,
+    discounted.finalTotalInr,
     user.preferences?.budgetLimit ?? null
   );
 
@@ -1109,10 +1323,10 @@ export async function previewOrderForUser(
       cartSnapshotHash,
       subtotalAmount: totals.subtotal,
       deliveryFee: totals.deliveryFee + totals.taxes,
-      totalAmount: totals.total,
+      totalAmount: discounted.finalTotalInr,
       etaMinutes: eta.etaMinutes,
       deliveryAddress: addressInfo.addressLine,
-      requiresDoubleCheck: totals.total > 2000,
+      requiresDoubleCheck: discounted.finalTotalInr > 2000,
       expiresAt,
     },
   });
@@ -1136,10 +1350,13 @@ export async function previewOrderForUser(
     subtotal: totals.subtotal,
     taxes: totals.taxes,
     deliveryFee: totals.deliveryFee,
-    total: totals.total,
+    discountAmount: discounted.discountInr,
+    discountPaise: discounted.discountPaise,
+    total: discounted.finalTotalInr,
+    totalPaise: discounted.finalTotalPaise,
     etaMinutes: eta.etaMinutes,
     deliveryAddress: addressInfo.addressLine,
-    requiresDoubleCheck: totals.total > 2000,
+    requiresDoubleCheck: discounted.finalTotalInr > 2000,
     withinBudget: budgetCheck.valid,
     budgetWarning: budgetCheck.valid ? null : budgetCheck.reason,
   };
@@ -1148,7 +1365,8 @@ export async function previewOrderForUser(
 export async function placeOrderForUser(
   user: AuthenticatedUser,
   confirmationIdInput?: string,
-  deliveryAddressOverride?: string
+  deliveryAddressOverride?: string,
+  dietOptions?: OrderDietOverrideOptions
 ) {
   const confirmationId = confirmationIdInput?.trim();
   if (!confirmationId) {
@@ -1160,7 +1378,10 @@ export async function placeOrderForUser(
   }
   const confirmationHash = hashConfirmationId(confirmationId);
 
-  const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
+  const userDiet = resolveEffectiveOrderDiet(
+    (user.preferences?.diet ?? "veg") as DietPreference,
+    dietOptions
+  );
   const userAllergens = user.preferences?.allergens ?? [];
 
   const createdOrder = await prisma.$transaction(async (tx) => {
@@ -1221,7 +1442,7 @@ export async function placeOrderForUser(
       include: {
         restaurant: true,
         items: {
-          include: { dish: true },
+          include: { dish: { include: { nutrition: true } } },
           orderBy: { dishId: "asc" },
         },
       },
@@ -1233,20 +1454,46 @@ export async function placeOrderForUser(
 
     assertValidResult(validateRestaurantAvailability(cart.restaurant));
 
-    for (const item of cart.items) {
-      assertValidResult(
-        validateDiet(item.dish, userDiet)
-      );
-      assertValidResult(
-        validateJainEligibility(item.dish, userDiet)
-      );
-      assertValidResult(
-        validateAllergens(item.dish, userAllergens)
-      );
-    }
+    await validateCartSafetyWithGroupContext(
+      tx,
+      {
+        userId: user.id,
+        groupOrderId: cart.groupOrderId,
+        restaurant: cart.restaurant,
+        items: cart.items,
+      },
+      userDiet,
+      userAllergens
+    );
 
     const effectiveAddress =
       deliveryAddressOverride?.trim() || confirmation.deliveryAddress;
+
+    const linkedGroup = cart.groupOrderId
+      ? await tx.groupOrder.findFirst({
+          where: {
+            id: cart.groupOrderId,
+            organizerId: user.id,
+            finalizedOrderId: null,
+          },
+          include: {
+            participants: {
+              where: { isActive: true },
+              include: { payments: { orderBy: { createdAt: "desc" } } },
+              orderBy: { createdAt: "asc" },
+            },
+            items: { include: { dish: true }, orderBy: { createdAt: "asc" } },
+          },
+        })
+      : null;
+
+    if (cart.groupOrderId && !linkedGroup) {
+      throw new DomainError(
+        "GROUP_ALREADY_ORDERED",
+        "This group order has already been placed; group discount cannot be applied twice",
+        409
+      );
+    }
 
     const currentTotals = calculateCartTotal(
       cart.items.map((i) => ({
@@ -1254,12 +1501,17 @@ export async function placeOrderForUser(
         quantity: i.quantity,
       }))
     );
+    const currentDiscounted = applyDiscountPaiseToTotals(
+      currentTotals,
+      linkedGroup?.discountPaise ?? 0
+    );
 
     const currentHash = computeCartSnapshotHash({
       userId: user.id,
       restaurantId: cart.restaurant.id,
       deliveryAddress: effectiveAddress,
-      totalAmount: currentTotals.total,
+      totalAmount: currentDiscounted.finalTotalInr,
+      discountPaise: currentDiscounted.discountPaise,
       items: cart.items.map((i) => ({
         dishId: i.dishId,
         quantity: i.quantity,
@@ -1275,6 +1527,62 @@ export async function placeOrderForUser(
       );
     }
 
+    const itemSnapshots = cart.items.map((i) => ({
+      dishId: i.dishId,
+      dishName: i.dish.name,
+      unitPrice: i.dish.price,
+      quantity: i.quantity,
+      nutrition: formatDishNutrition(i.dish.nutrition),
+    }));
+    const orderNutritionSummary = aggregateCartOrOrderNutrition(
+      itemSnapshots.map((s) => ({
+        dishName: s.dishName,
+        quantity: s.quantity,
+        nutrition: s.nutrition,
+      }))
+    );
+
+    const customerName = user.profile?.fullName?.trim() || user.email;
+    const receiptSnapshotJson = {
+      orderDateIso: new Date().toISOString(),
+      customerName,
+      restaurantName: cart.restaurant.name,
+      restaurantCity: cart.restaurant.city,
+      restaurantCuisine: cart.restaurant.cuisine,
+      deliveryAddress: effectiveAddress,
+      subtotalInr: currentTotals.subtotal,
+      taxesInr: currentTotals.taxes,
+      deliveryFeeInr: currentTotals.deliveryFee,
+      discountPaise: currentDiscounted.discountPaise,
+      totalPaise: currentDiscounted.finalTotalPaise,
+      totalInr: currentDiscounted.finalTotalInr,
+      paymentStatus: linkedGroup
+        ? linkedGroup.participants.every(
+            (p) => !p.isParticipating || p.paymentStatus === "PAID"
+          )
+          ? "PAID"
+          : linkedGroup.participants.some((p) => p.paymentStatus === "PAID")
+            ? "PARTIAL"
+            : "PENDING"
+        : "CONFIRMED",
+      paymentReference: confirmation.confirmationId.slice(0, 12).toUpperCase(),
+      items: itemSnapshots.map((s) => ({
+        dishId: s.dishId,
+        dishName: s.dishName,
+        unitPriceInr: s.unitPrice,
+        quantity: s.quantity,
+        lineTotalInr: s.unitPrice * s.quantity,
+        nutrition: s.nutrition,
+      })),
+      ...(linkedGroup
+        ? {
+            groupOrderId: linkedGroup.id,
+            groupTitle: linkedGroup.title,
+            splitMode: linkedGroup.splitMode,
+          }
+        : {}),
+    };
+
     const orderNumber = generateOrderNumber();
     const order = await tx.order.create({
       data: {
@@ -1286,15 +1594,21 @@ export async function placeOrderForUser(
         status: "PLACED",
         subtotalAmount: currentTotals.subtotal,
         deliveryFee: currentTotals.deliveryFee,
-        totalAmount: currentTotals.total,
+        totalAmount: currentDiscounted.finalTotalInr,
         etaMinutes: confirmation.etaMinutes,
         deliveryAddress: effectiveAddress,
+        nutritionSummaryJson:
+          orderNutritionSummary as unknown as Prisma.InputJsonValue,
+        receiptSnapshotJson:
+          receiptSnapshotJson as unknown as Prisma.InputJsonValue,
         items: {
-          create: cart.items.map((i) => ({
-            dishId: i.dishId,
-            dishName: i.dish.name,
-            unitPrice: i.dish.price,
-            quantity: i.quantity,
+          create: itemSnapshots.map((s) => ({
+            dishId: s.dishId,
+            dishName: s.dishName,
+            unitPrice: s.unitPrice,
+            quantity: s.quantity,
+            nutritionSnapshotJson:
+              s.nutrition as unknown as Prisma.InputJsonValue,
           })),
         },
         statusHistory: {
@@ -1307,7 +1621,8 @@ export async function placeOrderForUser(
       },
       include: {
         restaurant: true,
-        items: true,
+        address: true,
+        items: { include: { dish: { select: { imageUrl: true } } } },
         statusHistory: {
           orderBy: { createdAt: "asc" },
         },
@@ -1315,15 +1630,53 @@ export async function placeOrderForUser(
     });
 
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+    let notifInfo: { groupOrderId: string | null; recipientUserIds: string[] } =
+      { groupOrderId: null, recipientUserIds: [] };
+    if (cart.groupOrderId) {
+      const claimGroup = await tx.groupOrder.updateMany({
+        where: {
+          id: cart.groupOrderId,
+          organizerId: user.id,
+          finalizedOrderId: null,
+        },
+        data: {
+          finalizedOrderId: order.id,
+          discountPaise: currentDiscounted.discountPaise,
+        },
+      });
+      if (claimGroup.count !== 1) {
+        throw new DomainError(
+          "GROUP_ALREADY_ORDERED",
+          "Group order has already been placed concurrently",
+          409
+        );
+      }
+      notifInfo = await notifyGroupParticipantsForOrderInTx(
+        tx,
+        order.id,
+        "PLACED"
+      );
+    }
     await tx.cart.update({
       where: { id: cart.id },
-      data: { restaurantId: null },
+      data: { restaurantId: null, groupOrderId: null },
     });
 
-    return order;
+    return { order, notifInfo };
   });
 
-  return formatOrderResponse(createdOrder);
+  if (createdOrder.notifInfo.groupOrderId) {
+    emitOrderStatusEvent({
+      orderId: createdOrder.order.id,
+      orderNumber: createdOrder.order.orderNumber,
+      status: createdOrder.order.status,
+      groupOrderId: createdOrder.notifInfo.groupOrderId,
+      participantUserIds: createdOrder.notifInfo.recipientUserIds,
+      updatedAt: createdOrder.order.updatedAt.toISOString(),
+    });
+  }
+
+  return formatOrderResponse(createdOrder.order);
 }
 
 export async function listUserOrders(userId: string) {
@@ -1331,7 +1684,8 @@ export async function listUserOrders(userId: string) {
     where: { userId },
     include: {
       restaurant: true,
-      items: true,
+      address: true,
+      items: { include: { dish: { select: { imageUrl: true } } } },
       statusHistory: {
         orderBy: { createdAt: "asc" },
       },
@@ -1348,7 +1702,8 @@ async function findOwnedOrder(userId: string, idOrOrderNumber: string) {
     },
     include: {
       restaurant: true,
-      items: true,
+      address: true,
+      items: { include: { dish: { select: { imageUrl: true } } } },
       statusHistory: {
         orderBy: { createdAt: "asc" },
       },
@@ -1365,6 +1720,70 @@ async function findOwnedOrder(userId: string, idOrOrderNumber: string) {
     );
   }
   return order;
+}
+
+export async function getAuthorizedOrderTrackingSnapshot(
+  viewerUserId: string,
+  idOrOrderNumber: string
+) {
+  const order = await prisma.order.findFirst({
+    where: {
+      OR: [{ id: idOrOrderNumber }, { orderNumber: idOrOrderNumber }],
+    },
+    include: {
+      restaurant: true,
+      address: true,
+      items: { include: { dish: { select: { imageUrl: true } } } },
+      statusHistory: { orderBy: { createdAt: "asc" } },
+    },
+  });
+  if (!order) {
+    throw new DomainError("ORDER_NOT_FOUND", "Order not found", 404);
+  }
+
+  if (order.userId === viewerUserId) {
+    return formatOrderResponse(order);
+  }
+
+  const groupMemberAccess = await prisma.groupOrder.findFirst({
+    where: {
+      finalizedOrderId: order.id,
+      OR: [
+        { organizerId: viewerUserId },
+        { participants: { some: { userId: viewerUserId, isActive: true } } },
+      ],
+    },
+    select: { id: true, title: true },
+  });
+
+  if (!groupMemberAccess) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "You do not have permission to access this order",
+      403
+    );
+  }
+
+  const full = formatOrderResponse(order);
+  return {
+    id: full.id,
+    orderNumber: full.orderNumber,
+    status: full.status,
+    restaurant: {
+      id: full.restaurant.id,
+      name: full.restaurant.name,
+      city: full.restaurant.city,
+      cuisine: full.restaurant.cuisine,
+    },
+    etaMinutes: full.etaMinutes,
+    cancelledAt: full.cancelledAt,
+    createdAt: full.createdAt,
+    updatedAt: full.updatedAt,
+    statusHistory: full.statusHistory,
+    groupOrderId: groupMemberAccess.id,
+    groupTitle: groupMemberAccess.title,
+    isGroupParticipantView: true,
+  };
 }
 
 export async function getUserOrder(userId: string, idOrOrderNumber: string) {
@@ -1386,7 +1805,7 @@ export async function cancelUserOrder(
     );
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     await tx.orderStatusHistory.create({
       data: {
         orderId: existing.id,
@@ -1396,7 +1815,7 @@ export async function cancelUserOrder(
       },
     });
 
-    return tx.order.update({
+    const updatedOrder = await tx.order.update({
       where: { id: existing.id },
       data: {
         status: "CANCELLED",
@@ -1404,15 +1823,35 @@ export async function cancelUserOrder(
       },
       include: {
         restaurant: true,
-        items: true,
+        address: true,
+        items: { include: { dish: { select: { imageUrl: true } } } },
         statusHistory: {
           orderBy: { createdAt: "asc" },
         },
       },
     });
+
+    const notifInfo = await notifyGroupParticipantsForOrderInTx(
+      tx,
+      existing.id,
+      "CANCELLED"
+    );
+
+    return { updatedOrder, notifInfo };
   });
 
-  return formatOrderResponse(updated);
+  if (result.notifInfo.groupOrderId) {
+    emitOrderStatusEvent({
+      orderId: result.updatedOrder.id,
+      orderNumber: result.updatedOrder.orderNumber,
+      status: result.updatedOrder.status,
+      groupOrderId: result.notifInfo.groupOrderId,
+      participantUserIds: result.notifInfo.recipientUserIds,
+      updatedAt: result.updatedOrder.updatedAt.toISOString(),
+    });
+  }
+
+  return formatOrderResponse(result.updatedOrder);
 }
 
 export function formatOrderResponse(
@@ -1422,12 +1861,71 @@ export function formatOrderResponse(
       items: true;
       statusHistory: true;
     };
-  }>
+  }> & {
+    address?: { lat: number | null; lng: number | null; city: string } | null;
+  }
 ) {
-  const taxes = Math.max(
-    0,
-    order.totalAmount - order.subtotalAmount - order.deliveryFee
-  );
+  const receiptSnap =
+    order.receiptSnapshotJson && typeof order.receiptSnapshotJson === "object"
+      ? (order.receiptSnapshotJson as {
+          taxesInr?: number;
+          discountPaise?: number;
+          totalPaise?: number;
+        })
+      : null;
+
+  const taxes =
+    receiptSnap?.taxesInr != null
+      ? receiptSnap.taxesInr
+      : Math.max(0, order.totalAmount - order.subtotalAmount - order.deliveryFee);
+  const discountPaise = Math.max(0, receiptSnap?.discountPaise ?? 0);
+  const totalPaise =
+    receiptSnap?.totalPaise != null
+      ? receiptSnap.totalPaise
+      : order.totalAmount * 100;
+  const restPoint = { lat: order.restaurant.lat, lng: order.restaurant.lng };
+  const hasAddressCoords =
+    order.address?.lat != null &&
+    order.address?.lng != null &&
+    Number.isFinite(order.address.lat) &&
+    Number.isFinite(order.address.lng);
+  const fallbackPoint = resolveCityCentroid(
+    order.address?.city ?? order.restaurant.city
+  ) ?? restPoint;
+  const destPoint = hasAddressCoords
+    ? { lat: order.address!.lat!, lng: order.address!.lng! }
+    : fallbackPoint;
+  const distanceKm = haversineDistanceKm(restPoint, destPoint);
+
+  const formattedItems = order.items.map((i) => {
+    const snap =
+      i.nutritionSnapshotJson && typeof i.nutritionSnapshotJson === "object"
+        ? (i.nutritionSnapshotJson as unknown as FormattedDishNutrition)
+        : formatDishNutrition(null);
+    const maybeDish = (i as { dish?: { imageUrl?: string | null } | null }).dish;
+    return {
+      id: i.id,
+      dishId: i.dishId,
+      name: i.dishName,
+      unitPrice: i.unitPrice,
+      quantity: i.quantity,
+      lineTotal: i.unitPrice * i.quantity,
+      imageUrl: resolveDishImageUrl(i.dishName, maybeDish?.imageUrl),
+      nutritionSnapshot: snap,
+    };
+  });
+
+  const nutritionSummary: NutritionAggregateSummary =
+    order.nutritionSummaryJson && typeof order.nutritionSummaryJson === "object"
+      ? (order.nutritionSummaryJson as unknown as NutritionAggregateSummary)
+      : aggregateCartOrOrderNutrition(
+          formattedItems.map((i) => ({
+            dishName: i.name,
+            quantity: i.quantity,
+            nutrition: i.nutritionSnapshot,
+          }))
+        );
+
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -1438,19 +1936,24 @@ export function formatOrderResponse(
       name: order.restaurant.name,
       city: order.restaurant.city,
       cuisine: order.restaurant.cuisine,
+      lat: order.restaurant.lat,
+      lng: order.restaurant.lng,
     },
-    items: order.items.map((i) => ({
-      id: i.id,
-      dishId: i.dishId,
-      name: i.dishName,
-      unitPrice: i.unitPrice,
-      quantity: i.quantity,
-      lineTotal: i.unitPrice * i.quantity,
-    })),
+    deliveryCoordinates: {
+      lat: destPoint.lat,
+      lng: destPoint.lng,
+      distanceKm,
+      usedFallback: !hasAddressCoords,
+    },
+    items: formattedItems,
+    nutritionSummary,
     subtotal: order.subtotalAmount,
     taxes,
     deliveryFee: order.deliveryFee,
+    discountAmount: Math.round(discountPaise / 100),
+    discountPaise,
     total: order.totalAmount,
+    totalPaise,
     etaMinutes: order.etaMinutes,
     deliveryAddress: order.deliveryAddress,
     cancelledAt: order.cancelledAt,

@@ -99,8 +99,10 @@ export type SupportedCity = (typeof CITIES)[number];
 
 export const ORDER_STATUSES = [
   "PLACED",
+  "CONFIRMED",
   "ACCEPTED",
   "PREPARING",
+  "READY_FOR_PICKUP",
   "OUT_FOR_DELIVERY",
   "DELIVERED",
   "CANCELLED",

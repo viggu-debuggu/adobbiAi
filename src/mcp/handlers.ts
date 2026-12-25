@@ -17,15 +17,22 @@ import {
   previewOrderForUser,
   placeOrderForUser,
   searchRestaurants,
+  type OrderDietOverrideOptions,
 } from "@/lib/commerce-service";
+import { classifyDishMealTypes } from "@/lib/nutrition-providers/indian-recipe-estimator";
 import { validateBudget } from "@/lib/safety";
+
+export interface McpHandlerRuntimeOptions {
+  getDietOptions?: () => OrderDietOverrideOptions | undefined;
+}
 
 /**
  * Creates authenticated MCP tool handlers bound strictly to the verified JWT userId.
  * Restaurant and dish descriptions are treated strictly as plain untrusted data.
  */
 export function createAuthenticatedMcpHandlers(
-  userId: string
+  userId: string,
+  runtimeOptions?: McpHandlerRuntimeOptions
 ): TwiggyMcpHandlers {
   return {
     async search_restaurants(input: SearchRestaurantsInput) {
@@ -68,6 +75,20 @@ export function createAuthenticatedMcpHandlers(
             price: d.price,
             diet_classification: d.vegType,
             prep_minutes: d.prepMinutes,
+            image_url: d.imageUrl,
+            meal_types: classifyDishMealTypes(d.name),
+            nutrition: d.nutrition.available
+              ? {
+                  status: d.nutrition.verificationStatus,
+                  serving_size: d.nutrition.servingSize,
+                  calories_kcal: d.nutrition.calories,
+                  protein_g: d.nutrition.proteinG,
+                  carbs_g: d.nutrition.carbsG,
+                  fat_g: d.nutrition.fatG,
+                  fiber_g: d.nutrition.fiberG,
+                  sodium_mg: d.nutrition.sodiumMg,
+                }
+              : { status: "UNAVAILABLE" },
           })),
         })),
       };
@@ -75,6 +96,7 @@ export function createAuthenticatedMcpHandlers(
 
     async get_menu(input: GetMenuInput) {
       const user = await loadAuthenticatedUserById(userId);
+      const dietOpts = runtimeOptions?.getDietOptions?.();
       const menu = await getRestaurantMenu(
         input.restaurant_id,
         {
@@ -83,6 +105,7 @@ export function createAuthenticatedMcpHandlers(
           maxPrice: input.max_price,
           spiceLevel: input.spice_level,
           respectProfile: input.respect_profile,
+          effectiveDiet: dietOpts?.effectiveDiet,
         },
         user
       );
@@ -111,6 +134,22 @@ export function createAuthenticatedMcpHandlers(
           allergens_verified: d.allergensVerified,
           prep_minutes: d.prepMinutes,
           rating: d.rating,
+          image_url: d.imageUrl,
+          meal_types: classifyDishMealTypes(d.name),
+          nutrition: d.nutrition.available
+            ? {
+                status: d.nutrition.verificationStatus,
+                serving_size: d.nutrition.servingSize,
+                calories_kcal: d.nutrition.calories,
+                protein_g: d.nutrition.proteinG,
+                carbs_g: d.nutrition.carbsG,
+                fat_g: d.nutrition.fatG,
+                saturated_fat_g: d.nutrition.saturatedFatG,
+                fiber_g: d.nutrition.fiberG,
+                sugar_g: d.nutrition.sugarG,
+                sodium_mg: d.nutrition.sodiumMg,
+              }
+            : { status: "UNAVAILABLE" },
           available: menu.restaurant.isOpen && d.allergensVerified,
           estimated_eta_minutes: d.estimatedEtaMinutes,
         })),
@@ -119,12 +158,16 @@ export function createAuthenticatedMcpHandlers(
 
     async add_to_cart(input: AddToCartInput) {
       const user = await loadAuthenticatedUserById(userId);
-      const cart = await addCartItem(user, {
-        dishId: input.dish_id,
-        quantity: input.quantity,
-        mode: input.mode ?? "increment",
-        replaceCart: input.replace_cart ?? false,
-      });
+      const cart = await addCartItem(
+        user,
+        {
+          dishId: input.dish_id,
+          quantity: input.quantity,
+          mode: input.mode ?? "increment",
+          replaceCart: input.replace_cart ?? false,
+        },
+        runtimeOptions?.getDietOptions?.()
+      );
 
       const budgetCheck = validateBudget(
         cart.total,
@@ -153,6 +196,7 @@ export function createAuthenticatedMcpHandlers(
         within_budget: budgetCheck.valid,
         budget_limit: user.preferences?.budgetLimit ?? null,
         budget_warning: budgetCheck.valid ? null : budgetCheck.reason,
+        nutrition_summary: cart.nutritionSummary,
       };
     },
 
@@ -185,12 +229,17 @@ export function createAuthenticatedMcpHandlers(
         item_count: cart.itemCount,
         within_budget: budgetCheck.valid,
         budget_warning: budgetCheck.valid ? null : budgetCheck.reason,
+        nutrition_summary: cart.nutritionSummary,
       };
     },
 
     async preview_order() {
       const user = await loadAuthenticatedUserById(userId);
-      const preview = await previewOrderForUser(user);
+      const preview = await previewOrderForUser(
+        user,
+        undefined,
+        runtimeOptions?.getDietOptions?.()
+      );
       return {
         confirmation_id: preview.confirmationId,
         expires_at: preview.expiresAt,
@@ -216,7 +265,12 @@ export function createAuthenticatedMcpHandlers(
 
     async place_order(input: PlaceOrderInput) {
       const user = await loadAuthenticatedUserById(userId);
-      const order = await placeOrderForUser(user, input.confirmation_id);
+      const order = await placeOrderForUser(
+        user,
+        input.confirmation_id,
+        undefined,
+        runtimeOptions?.getDietOptions?.()
+      );
       return {
         order_id: order.id,
         order_number: order.orderNumber,

@@ -1,0 +1,92 @@
+# Twiggy Genie — Production Deployment Guide
+
+Return to [README.md](../README.md) · See [MCP_PRODUCTION_READINESS.md](../MCP_PRODUCTION_READINESS.md)
+
+---
+
+## 1. Prerequisites
+- **Node.js**: 20+ (tested on Node 24)
+- **PostgreSQL**: 16+ (managed PostgreSQL such as Cloud SQL, Neon, RDS, Supabase, or Railway; local dev provided via [docker-compose.yml](../docker-compose.yml))
+- **Google Gemini API Key**: Required server-side for live `/api/chat` and `npm run eval`
+
+---
+
+## 2. Production Environment Configuration
+
+Configure these server-side environment variables in your hosting provider (never expose secrets with `NEXT_PUBLIC_`):
+
+| Variable | Required | Example / Default | Purpose |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | `postgresql://USER:PASS@HOST:5432/twiggy_genie?schema=public` | Primary PostgreSQL 16+ database |
+| `JWT_SECRET` | Yes | 256-bit random CSPRNG hex/base64 string (`>= 32` chars) | HS256 JWT signing across Commerce API and `/mcp` |
+| `GEMINI_API_KEY` | Yes (for AI chat) | Server-side key from Google AI Studio | Powers `/api/chat` (`@google/genai`) |
+| `GEMINI_MODEL` | Optional | `gemini-3.5-flash-lite` | Target Gemini model ID |
+| `MCP_SESSION_TTL_MINUTES` | Optional | `30` | Idle expiration in minutes for PostgreSQL-backed `mcp_sessions` |
+
+---
+
+## 3. Build, Migrate & Seed Sequence
+
+Execute these exact package commands during release:
+
+```bash
+npm ci
+npx prisma generate
+npx prisma migrate deploy
+npm run db:seed
+npm run build
+npm run start
+```
+
+- `npx prisma migrate deploy` applies all SQL migrations including `20261224161542_add_mcp_sessions`.
+- `npm run db:seed` idempotently seeds the 120 official restaurants and 3,000 dishes without duplicating rows.
+
+---
+
+## 4. Post-Deployment Verification
+
+### Health & Dataset Integrity
+```bash
+curl -s https://YOUR-DOMAIN/api/health
+```
+Expected response (`200 OK`):
+```json
+{ "ok": true, "data": { "restaurants": 120, "dishes": 3000 } }
+```
+
+### Multi-Request `/mcp` Session Verification
+Verify PostgreSQL session persistence and authenticated Streamable HTTP execution across separate requests:
+
+```bash
+# 1. Mint evaluation token
+TOKEN=$(curl -s -X POST https://YOUR-DOMAIN/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).token)")
+
+# 2. Initialize session & inspect Mcp-Session-Id header
+curl -i -s -X POST https://YOUR-DOMAIN/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"prod-smoke","version":"1.0.0"}}}'
+
+# 3. Call tools/list with captured Mcp-Session-Id
+curl -s -X POST https://YOUR-DOMAIN/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Mcp-Session-Id: YOUR_SESSION_ID" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+# 4. Terminate session globally
+curl -i -s -X DELETE https://YOUR-DOMAIN/mcp \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Mcp-Session-Id: YOUR_SESSION_ID"
+```
+
+---
+
+## 5. Deployment Notes & Constraints
+- **Modular Monolith**: Next.js App Router, Commerce REST APIs, Genie AI agent, and `/mcp` deploy together as a single service backed by PostgreSQL.
+- **Serverless Considerations**: `POST /mcp` and `DELETE /mcp` work across stateless workers via PostgreSQL `mcp_sessions` rehydration. Persistent `GET /mcp` SSE streams depend on host execution timeout limits and do not replay server-pushed events across workers without an external event broker.
+- **Local Verification vs Hosted Deployment**: All automated suites and compiled `next start` checks have been verified locally; hosted deployment has not yet been executed automatically.

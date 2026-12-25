@@ -17,6 +17,7 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
     "db:verify": "tsx prisma/verify.ts",
+    "nutrition:enrich": "tsx scripts/enrich-nutrition.ts",
     "eval": "tsx evals/run-evals.ts",
     "mcp:stdio": "tsx packages/mcp/src/stdio.ts",
     "test": "vitest run"
@@ -29,6 +30,7 @@
     "@twiggy/shared": "*",
     "bcryptjs": "^3.0.2",
     "jose": "^6.0.11",
+    "jspdf": "^4.2.1",
     "next": "^15.3.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

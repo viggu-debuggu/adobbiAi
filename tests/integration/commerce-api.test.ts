@@ -746,7 +746,7 @@ describe("Phase 2 Commerce API Integration Suite (isolated test DB)", () => {
       ).data.orders
     ).toHaveLength(0);
 
-    // Cancel while PLACED succeeds
+    // Cancel while PLACED succeeds & updates statusHistory
     const cancel1Res = await cancelOrderHandler(
       jsonReq(
         `http://localhost/api/orders/${order1.id}/cancel`,
@@ -757,7 +757,11 @@ describe("Phase 2 Commerce API Integration Suite (isolated test DB)", () => {
       { params: Promise.resolve({ id: order1.id }) }
     );
     expect(cancel1Res.status).toBe(200);
-    expect((await cancel1Res.json()).data.order.status).toBe("CANCELLED");
+    const cancelled1 = (await cancel1Res.json()).data.order;
+    expect(cancelled1.status).toBe("CANCELLED");
+    expect(
+      cancelled1.statusHistory.map((h: { status: string }) => h.status)
+    ).toEqual(["PLACED", "CANCELLED"]);
 
     // Cannot cancel an already cancelled order
     expect(
@@ -774,7 +778,56 @@ describe("Phase 2 Commerce API Integration Suite (isolated test DB)", () => {
       ).status
     ).toBe(409);
 
-    // Order #2: Full deterministic simulation PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED
+    // Order #2: Cancel while ACCEPTED succeeds cleanly
+    await addCartItemHandler(
+      jsonReq(
+        "http://localhost/api/cart/items",
+        "POST",
+        { dishId: fixtures.openVegJainDishId, quantity: 1 },
+        tokenA
+      )
+    );
+    const prevAccepted = (
+      await (
+        await previewOrderHandler(
+          jsonReq("http://localhost/api/orders/preview", "POST", {}, tokenA)
+        )
+      ).json()
+    ).data.preview;
+    const orderAccepted = (
+      await (
+        await placeOrderHandler(
+          jsonReq(
+            "http://localhost/api/orders",
+            "POST",
+            { confirmationId: prevAccepted.confirmationId },
+            tokenA
+          )
+        )
+      ).json()
+    ).data.order;
+    await simulateOrderHandler(
+      jsonReq(
+        `http://localhost/api/orders/${orderAccepted.id}/simulate`,
+        "POST",
+        { targetStatus: "ACCEPTED" },
+        tokenA
+      ),
+      { params: Promise.resolve({ id: orderAccepted.id }) }
+    );
+    const cancelAcceptedRes = await cancelOrderHandler(
+      jsonReq(
+        `http://localhost/api/orders/${orderAccepted.id}/cancel`,
+        "POST",
+        { reason: "Cancel in ACCEPTED state" },
+        tokenA
+      ),
+      { params: Promise.resolve({ id: orderAccepted.id }) }
+    );
+    expect(cancelAcceptedRes.status).toBe(200);
+    expect((await cancelAcceptedRes.json()).data.order.status).toBe("CANCELLED");
+
+    // Order #3: Full deterministic simulation + PREPARING / OUT_FOR_DELIVERY cancellation rejection
     await addCartItemHandler(
       jsonReq(
         "http://localhost/api/cart/items",
@@ -804,6 +857,32 @@ describe("Phase 2 Commerce API Integration Suite (isolated test DB)", () => {
       ).json()
     ).data.order;
 
+    const simPrepRes = await simulateOrderHandler(
+      jsonReq(
+        `http://localhost/api/orders/${order2.id}/simulate`,
+        "POST",
+        { targetStatus: "PREPARING" },
+        tokenA
+      ),
+      { params: Promise.resolve({ id: order2.id }) }
+    );
+    expect(simPrepRes.status).toBe(200);
+
+    // 22a. Cancellation rejected once order enters PREPARING
+    const rejectCancelPrep = await cancelOrderHandler(
+      jsonReq(
+        `http://localhost/api/orders/${order2.id}/cancel`,
+        "POST",
+        {},
+        tokenA
+      ),
+      { params: Promise.resolve({ id: order2.id }) }
+    );
+    expect(rejectCancelPrep.status).toBe(409);
+    expect((await rejectCancelPrep.json()).error.code).toBe(
+      "ORDER_NOT_CANCELLABLE"
+    );
+
     const simOutRes = await simulateOrderHandler(
       jsonReq(
         `http://localhost/api/orders/${order2.id}/simulate`,
@@ -823,7 +902,7 @@ describe("Phase 2 Commerce API Integration Suite (isolated test DB)", () => {
       "OUT_FOR_DELIVERY",
     ]);
 
-    // 22. Cancellation restriction: cannot cancel OUT_FOR_DELIVERY
+    // 22b. Cancellation restriction: cannot cancel OUT_FOR_DELIVERY
     const rejectCancelOut = await cancelOrderHandler(
       jsonReq(
         `http://localhost/api/orders/${order2.id}/cancel`,

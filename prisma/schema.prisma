@@ -22,8 +22,10 @@ enum DietPreference {
 
 enum OrderStatus {
   PLACED
+  CONFIRMED
   ACCEPTED
   PREPARING
+  READY_FOR_PICKUP
   OUT_FOR_DELIVERY
   DELIVERED
   CANCELLED
@@ -50,8 +52,15 @@ model User {
   cart          Cart?
   orders        Order[]
   confirmations OrderConfirmation[]
-  conversations Conversation[]
-  mcpSessions   McpSession[]
+  conversations      Conversation[]
+  mcpSessions        McpSession[]
+  dishFeedbacks      DishFeedback[]
+  organizedGroups    GroupOrder[]       @relation("GroupOrganizer")
+  groupParticipants  GroupParticipant[]
+  dailyMealLogs      DailyMealLog[]
+  notifications      Notification[]
+  dishReviews        DishReview[]
+  restaurantReviews  RestaurantReview[]
 
   @@map("users")
 }
@@ -76,8 +85,16 @@ model UserPreference {
   diet          DietPreference @default(veg)
   allergens     String[]       @default([])
   maxSpiceLevel Int?
-  budgetLimit   Int?
-  createdAt     DateTime       @default(now())
+  budgetLimit       Int?
+  tasteResetAt      DateTime?
+  dailyCalorieGoal  Int?
+  dailyProteinGoal  Int?
+  dailyCarbsGoal    Int?
+  dailyFatGoal      Int?
+  dailyFiberGoal    Int?
+  dailySodiumGoal   Int?
+  timezone          String         @default("Asia/Kolkata")
+  createdAt         DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -119,9 +136,12 @@ model Restaurant {
   isOpen      Boolean
   priceBand   Int
 
-  dishes Dish[]
-  carts  Cart[]
-  orders Order[]
+  dishes            Dish[]
+  carts             Cart[]
+  orders            Order[]
+  groupOrders       GroupOrder[]
+  restaurantReviews RestaurantReview[]
+  dishReviews       DishReview[]
 
   @@index([city, isOpen])
   @@index([cuisine])
@@ -140,10 +160,15 @@ model Dish {
   price             Int      // Integer INR
   prepMinutes       Int
   rating            Float
+  imageUrl          String?  // Verified local food photograph asset path
 
-  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  cartItems  CartItem[]
-  orderItems OrderItem[]
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  cartItems       CartItem[]
+  orderItems      OrderItem[]
+  feedbacks       DishFeedback[]
+  nutrition       DishNutrition?
+  groupOrderItems GroupOrderItem[]
+  reviews         DishReview[]
 
   @@index([restaurantId])
   @@index([vegType, jainFriendly])
@@ -155,6 +180,7 @@ model Cart {
   id           String   @id @default(cuid())
   userId       String   @unique
   restaurantId String?
+  groupOrderId String?
   updatedAt    DateTime @updatedAt
 
   user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -163,6 +189,7 @@ model Cart {
   confirmations OrderConfirmation[]
 
   @@index([restaurantId])
+  @@index([groupOrderId])
   @@map("carts")
 }
 
@@ -207,27 +234,31 @@ model OrderConfirmation {
 }
 
 model Order {
-  id              String      @id @default(cuid())
-  orderNumber     String      @unique // CSPRNG tracking ID, e.g. TWG-9F4A2B8C1D3E
-  confirmationId  String      @unique // Consumed preview confirmation_id
-  userId          String
-  restaurantId    String
-  addressId       String?
-  status          OrderStatus @default(PLACED)
-  subtotalAmount  Int
-  deliveryFee     Int         @default(0)
-  totalAmount     Int
-  etaMinutes      Int
-  deliveryAddress String
-  cancelledAt     DateTime?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  id                   String      @id @default(cuid())
+  orderNumber          String      @unique // CSPRNG tracking ID, e.g. TWG-9F4A2B8C1D3E
+  confirmationId       String      @unique // Consumed preview confirmation_id
+  userId               String
+  restaurantId         String
+  addressId            String?
+  status               OrderStatus @default(PLACED)
+  subtotalAmount       Int
+  deliveryFee          Int         @default(0)
+  totalAmount          Int
+  etaMinutes           Int
+  deliveryAddress      String
+  nutritionSummaryJson Json?
+  receiptSnapshotJson  Json?
+  cancelledAt          DateTime?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
 
-  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  restaurant    Restaurant           @relation(fields: [restaurantId], references: [id])
-  address       Address?             @relation(fields: [addressId], references: [id], onDelete: SetNull)
-  items         OrderItem[]
-  statusHistory OrderStatusHistory[]
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant        Restaurant           @relation(fields: [restaurantId], references: [id])
+  address           Address?             @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  items             OrderItem[]
+  statusHistory     OrderStatusHistory[]
+  dishReviews       DishReview[]
+  restaurantReviews RestaurantReview[]
 
   @@index([userId, createdAt])
   @@index([restaurantId])
@@ -235,12 +266,13 @@ model Order {
 }
 
 model OrderItem {
-  id        String @id @default(cuid())
-  orderId   String
-  dishId    String
-  dishName  String
-  unitPrice Int
-  quantity  Int
+  id                    String @id @default(cuid())
+  orderId               String
+  dishId                String
+  dishName              String
+  unitPrice             Int
+  quantity              Int
+  nutritionSnapshotJson Json?
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   dish  Dish  @relation(fields: [dishId], references: [id])
@@ -309,4 +341,265 @@ model McpSession {
   @@index([userId, closedAt])
   @@index([expiresAt])
   @@map("mcp_sessions")
+}
+
+enum FeedbackSentiment {
+  LIKE
+  DISLIKE
+}
+
+enum SplitMode {
+  ITEM_BASED
+  EQUAL
+}
+
+enum GroupOrderStatus {
+  OPEN
+  FINALIZED
+  CANCELLED
+}
+
+enum GroupPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+model DishFeedback {
+  id         String             @id @default(cuid())
+  userId     String
+  dishId     String
+  sentiment  FeedbackSentiment?
+  isFavorite Boolean            @default(false)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dishId])
+  @@index([userId, isFavorite])
+  @@map("dish_feedbacks")
+}
+
+enum NutritionStatus {
+  VERIFIED
+  ESTIMATED
+  UNAVAILABLE
+}
+
+model DishNutrition {
+  id                 String          @id @default(cuid())
+  dishId             String          @unique
+  servingSize        Decimal?        @db.Decimal(10, 2)
+  servingUnit        String          @default("g")
+  servingLabel       String?
+  caloriesKcal       Decimal?        @db.Decimal(10, 2)
+  proteinGrams       Decimal?        @db.Decimal(10, 2)
+  carbohydrateGrams  Decimal?        @db.Decimal(10, 2)
+  fatGrams           Decimal?        @db.Decimal(10, 2)
+  saturatedFatGrams  Decimal?        @db.Decimal(10, 2)
+  fiberGrams         Decimal?        @db.Decimal(10, 2)
+  sugarGrams         Decimal?        @db.Decimal(10, 2)
+  sodiumMg           Decimal?        @db.Decimal(10, 2)
+  ingredients        String[]        @default([])
+  isVerified           Boolean         @default(false)
+  verificationStatus   NutritionStatus @default(UNAVAILABLE)
+  dataSource           String?
+  sourceReference      String?
+  estimationMethod     String?
+  confidenceLevel      String          @default("MEDIUM")
+  confidenceScore      Decimal?        @db.Decimal(3, 2)
+  requiresManualReview Boolean         @default(false)
+  mealTypes            String[]        @default([])
+  lastUpdatedAt        DateTime        @default(now()) @updatedAt
+  createdAt            DateTime        @default(now())
+
+  dish Dish @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@index([isVerified])
+  @@index([verificationStatus])
+  @@index([dataSource])
+  @@index([requiresManualReview])
+  @@map("dish_nutritions")
+}
+
+model DailyMealLog {
+  id                String   @id @default(cuid())
+  userId            String
+  mealName          String
+  mealType          String?  // breakfast | lunch | dinner | snacks
+  consumedAt        DateTime @default(now())
+  servingSize       String?
+  caloriesKcal      Decimal? @db.Decimal(10, 2)
+  proteinGrams      Decimal? @db.Decimal(10, 2)
+  carbohydrateGrams Decimal? @db.Decimal(10, 2)
+  fatGrams          Decimal? @db.Decimal(10, 2)
+  saturatedFatGrams Decimal? @db.Decimal(10, 2)
+  fiberGrams        Decimal? @db.Decimal(10, 2)
+  sugarGrams        Decimal? @db.Decimal(10, 2)
+  sodiumMg          Decimal? @db.Decimal(10, 2)
+  sourceType        String   @default("MANUAL")
+  notes             String?
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedAt])
+  @@map("daily_meal_logs")
+}
+
+model GroupOrder {
+  id               String           @id @default(cuid())
+  inviteCode       String           @unique
+  title            String
+  organizerId      String
+  restaurantId     String?
+  splitMode        SplitMode        @default(ITEM_BASED)
+  discountPaise    Int              @default(0)
+  allowCrossDiet   Boolean          @default(true)
+  status           GroupOrderStatus @default(OPEN)
+  finalizedOrderId String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  organizer    User               @relation("GroupOrganizer", fields: [organizerId], references: [id], onDelete: Cascade)
+  restaurant   Restaurant?        @relation(fields: [restaurantId], references: [id])
+  participants GroupParticipant[]
+  items        GroupOrderItem[]
+  payments     GroupPayment[]
+
+  @@index([organizerId, status])
+  @@index([finalizedOrderId])
+  @@map("group_orders")
+}
+
+model GroupParticipant {
+  id              String             @id @default(cuid())
+  groupOrderId    String
+  userId          String?
+  name            String
+  isOrganizer     Boolean            @default(false)
+  isParticipating Boolean            @default(true)
+  isActive        Boolean            @default(true)
+  dietPreference  DietPreference?
+  paymentStatus   GroupPaymentStatus @default(PENDING)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @default(now()) @updatedAt
+
+  groupOrder GroupOrder       @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  user       User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items      GroupOrderItem[]
+  payments   GroupPayment[]
+
+  @@unique([groupOrderId, userId])
+  @@index([groupOrderId, isActive])
+  @@index([userId])
+  @@map("group_participants")
+}
+
+model GroupPayment {
+  id             String             @id @default(cuid())
+  groupOrderId   String
+  participantId  String
+  amountPaise    Int
+  status         GroupPaymentStatus
+  provider       String             @default("DEMO_PROVIDER")
+  transactionRef String             @unique
+  isDemo         Boolean            @default(true)
+  note           String?
+  createdAt      DateTime           @default(now())
+
+  groupOrder  GroupOrder       @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  participant GroupParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+
+  @@index([groupOrderId, status])
+  @@index([participantId, createdAt])
+  @@map("group_payments")
+}
+
+model Notification {
+  id           String       @id @default(cuid())
+  userId       String
+  groupOrderId String?
+  orderId      String?
+  orderStatus  OrderStatus?
+  eventKey     String       @unique
+  title        String
+  message      String
+  isRead       Boolean      @default(false)
+  readAt       DateTime?
+  createdAt    DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([groupOrderId, createdAt])
+  @@index([orderId])
+  @@map("notifications")
+}
+
+model DishReview {
+  id           String   @id @default(cuid())
+  userId       String
+  orderId      String
+  dishId       String
+  restaurantId String
+  rating       Int
+  reviewText   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dish       Dish       @relation(fields: [dishId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, userId, dishId])
+  @@index([dishId, createdAt])
+  @@index([restaurantId, createdAt])
+  @@index([userId, createdAt])
+  @@map("dish_reviews")
+}
+
+model RestaurantReview {
+  id                 String   @id @default(cuid())
+  userId             String
+  orderId            String
+  restaurantId       String
+  overallRating      Int
+  foodQuality        Int
+  packaging          Int
+  deliveryExperience Int
+  comment            String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, userId])
+  @@index([restaurantId, createdAt])
+  @@index([userId, createdAt])
+  @@map("restaurant_reviews")
+}
+
+model GroupOrderItem {
+  id            String   @id @default(cuid())
+  groupOrderId  String
+  participantId String
+  dishId        String
+  quantity      Int
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  groupOrder  GroupOrder       @relation(fields: [groupOrderId], references: [id], onDelete: Cascade)
+  participant GroupParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  dish        Dish             @relation(fields: [dishId], references: [id])
+
+  @@unique([groupOrderId, participantId, dishId])
+  @@index([groupOrderId])
+  @@index([participantId])
+  @@map("group_order_items")
 }

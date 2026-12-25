@@ -1,6 +1,9 @@
 import { EXACT_MCP_TOOL_NAMES, McpToolName } from "@twiggy/shared";
 import { DomainError } from "@/lib/errors";
-import { isExplicitOrderConfirmation } from "./intent-parser";
+import {
+  isExplicitOrderConfirmation,
+  isModificationConfirmation,
+} from "./intent-parser";
 import type { ConversationAgentState } from "./types";
 
 const ALLOWED_TOOLS = new Set<string>(EXACT_MCP_TOOL_NAMES);
@@ -133,6 +136,27 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         400
       );
     }
+
+    // Prevent silent dish replacement before user confirms proposed modification preview
+    if (state.pendingCartModification) {
+      const mod = state.pendingCartModification;
+      const targetsPendingSwap =
+        mod.targetDishId === dishId ||
+        (args.mode === "remove" && mod.sourceDishId === dishId) ||
+        Boolean(args.replace_cart);
+      if (
+        targetsPendingSwap &&
+        (mod.createdAtTurnIndex >= currentTurnIndex ||
+          !isModificationConfirmation(latestUserMessage))
+      ) {
+        throw new DomainError(
+          "MODIFICATION_CONFIRMATION_REQUIRED",
+          `Cannot modify the cart silently. Present the price difference (${mod.priceDelta >= 0 ? "+" : ""}₹${mod.priceDelta}) and nutrition comparison first, and wait for the user's explicit confirmation.`,
+          409
+        );
+      }
+    }
+
     if (!observedDishIdsThisOrPriorTurns.has(dishId)) {
       throw new DomainError(
         "UNGROUNDED_DISH_ID",

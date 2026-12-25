@@ -176,7 +176,17 @@ export async function createMcpToolExecutor(params: {
   const observedDishIds = new Set<string>(state.observedDishIds);
   const cachedMenus = new Map<string, Record<string, unknown>>();
 
-  const server = createTwiggyMcpServer(createAuthenticatedMcpHandlers(userId));
+  const server = createTwiggyMcpServer(
+    createAuthenticatedMcpHandlers(userId, {
+      getDietOptions: () =>
+        state.sessionDietOverride
+          ? {
+              effectiveDiet: state.sessionDietOverride,
+              confirmJainOverride: Boolean(state.confirmJainOverride),
+            }
+          : undefined,
+    })
+  );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({
     name: "twiggy-genie-agent",
@@ -268,7 +278,13 @@ export async function createMcpToolExecutor(params: {
                   : "increment",
               replaceCart: Boolean(args?.replace_cart),
             },
-            state.activeSpendCap
+            state.activeSpendCap,
+            state.sessionDietOverride
+              ? {
+                  effectiveDiet: state.sessionDietOverride,
+                  confirmJainOverride: Boolean(state.confirmJainOverride),
+                }
+              : undefined
           );
         }
 
@@ -331,8 +347,14 @@ export async function createMcpToolExecutor(params: {
           state.lastRestaurantId = parsedPayload.restaurant.restaurant_id;
         }
         if (typedName === "add_to_cart") {
-          // Mutating cart invalidates any stale preview
+          // Mutating cart invalidates any stale preview and clears confirmed swap state
           state.pendingPreview = null;
+          if (
+            state.pendingCartModification &&
+            state.pendingCartModification.createdAtTurnIndex < currentTurnIndex
+          ) {
+            state.pendingCartModification = null;
+          }
           if (parsedPayload?.restaurant?.id) {
             state.lastRestaurantId = parsedPayload.restaurant.id;
           }

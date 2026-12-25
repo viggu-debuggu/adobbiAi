@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-12-25T03:02:28.897Z",
+  "usdaApiConfigured": false,
+  "totalDishes": 3000,
+  "processedDishes": 3000,
+  "verifiedPreserved": 0,
+  "resumedSkipped": 0,
+  "newlyEstimated": 3000,
+  "newlyMarkedUnavailable": 0,
+  "errorCount": 0,
+  "errors": [],
+  "catalogTotals": {
+    "verified": 0,
+    "estimated": 3000,
+    "unavailable": 0,
+    "unlinked": 0,
+    "manualReviewRequired": 1218,
+    "coveragePercent": 100
+  },
+  "verifiedNutritionRecords": 0,
+  "estimatedNutritionRecords": 3000,
+  "dishesRequiringManualReview": 1218,
+  "dishesWithoutSufficientInfo": 0,
+  "estimationMethods": {
+    "DISH_CATEGORY_SPECIAL_ESTIMATE": 560,
+    "DISH_CATEGORY_THALI_ESTIMATE": 49,
+    "DISH_CATEGORY_COMBO_ESTIMATE": 609,
+    "RECIPE_INGREDIENT_COMPOSITION_V1": 1782
+  }
+}

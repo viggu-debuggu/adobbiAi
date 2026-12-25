@@ -4,16 +4,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PreviewState } from "@/agent/types";
 import {
   ApiClientError,
+  cancelOrderById,
   clearCartItems,
   createConversation,
   deleteConversation,
+  extractMenuPreviewDishes,
   fetchCart,
   fetchConversationDetail,
   fetchConversations,
   fetchMe,
+  fetchNotifications,
   fetchUserOrders,
   formatToolDisplayName,
   logoutAccount,
+  markNotificationsReadApi,
   previewCurrentOrder,
   removeCartItemById,
   streamChatMessage,
@@ -23,6 +27,7 @@ import {
   type UiCart,
   type UiConversationSummary,
   type UiMessage,
+  type UiNotificationItem,
   type UiOrder,
   type UiOrderPreview,
   type UiUser,
@@ -30,8 +35,14 @@ import {
 import { AuthGate } from "./AuthGate";
 import { CartPanel } from "./CartPanel";
 import { ChatWorkspace } from "./ChatWorkspace";
+import { DishCompareModal } from "./DishCompareModal";
+import { NotificationsPanel } from "./NotificationsPanel";
+import { NutritionModal } from "./NutritionModal";
+import { OrderTrackerModal } from "./OrderTrackerModal";
 import { ProfileModal } from "./ProfileModal";
 import { Sidebar } from "./Sidebar";
+import { SplitBillModal } from "./SplitBillModal";
+import { TasteProfileModal } from "./TasteProfileModal";
 
 const ACTIVE_CONVERSATION_STORAGE_KEY = "twiggy_active_conversation_id";
 
@@ -79,6 +90,13 @@ export function TwiggyGenieApp() {
     null
   );
   const [latestOrder, setLatestOrder] = useState<UiOrder | null>(null);
+  const [orders, setOrders] = useState<UiOrder[]>([]);
+  const [trackedOrder, setTrackedOrder] = useState<UiOrder | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [orderNotice, setOrderNotice] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [cartError, setCartError] = useState<string | null>(null);
@@ -93,22 +111,69 @@ export function TwiggyGenieApp() {
   );
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [splitBillOpen, setSplitBillOpen] = useState(false);
+  const [pendingGroupInvite, setPendingGroupInvite] = useState<{
+    groupId: string | null;
+    inviteCode: string | null;
+  } | null>(null);
+  const [nutritionOpen, setNutritionOpen] = useState(false);
+  const [tasteProfileOpen, setTasteProfileOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<UiNotificationItem[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [notificationsBusy, setNotificationsBusy] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
+  const [voiceLanguage, setVoiceLanguage] = useState<
+    "hi-IN" | "en-IN" | "hinglish"
+  >("hi-IN");
+
+  function persistConvLang(
+    convId: string | null,
+    lang: "hi-IN" | "en-IN" | "hinglish"
+  ) {
+    if (typeof window !== "undefined" && convId) {
+      window.sessionStorage.setItem(`twiggy_conv_lang_${convId}`, lang);
+    }
+  }
+
+  function readConvLang(
+    convId: string
+  ): "hi-IN" | "en-IN" | "hinglish" | null {
+    if (typeof window === "undefined") return null;
+    const val = window.sessionStorage.getItem(`twiggy_conv_lang_${convId}`);
+    return val === "hi-IN" || val === "en-IN" || val === "hinglish" ? val : null;
+  }
+
   const abortRef = useRef<AbortController | null>(null);
 
+  const refreshNotificationsSafe = useCallback(async () => {
+    try {
+      const data = await fetchNotifications();
+      if (data && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications);
+        setUnreadNotificationsCount(data.unreadCount ?? 0);
+      }
+    } catch {
+      // Ignore if endpoint is absent in isolated unit mock tests
+    }
+  }, []);
+
   const refreshSidebarAndCart = useCallback(async () => {
-    const [convs, currentCart, orders] = await Promise.all([
+    const [convs, currentCart, fetchedOrders] = await Promise.all([
       fetchConversations(),
       fetchCart(),
       fetchUserOrders(),
     ]);
     setConversations(convs);
     setCart(currentCart);
-    setLatestOrder(orders[0] ?? null);
+    setOrders(fetchedOrders);
+    setLatestOrder(fetchedOrders[0] ?? null);
+    void refreshNotificationsSafe();
     return convs;
-  }, []);
+  }, [refreshNotificationsSafe]);
 
   const loadConversation = useCallback(async (id: string) => {
     setLoadingHistory(true);
@@ -120,6 +185,9 @@ export function TwiggyGenieApp() {
       setActiveTitle(detail.title);
       setMessages(detail.messages);
       setChatPreviewState(detail.pendingPreview);
+      setVoiceLanguage(
+        detail.preferredLanguage ?? readConvLang(detail.id) ?? "hi-IN"
+      );
       setPersistedConversationId(detail.id);
     } catch (err) {
       setPersistedConversationId(null);
@@ -142,6 +210,19 @@ export function TwiggyGenieApp() {
         const savedId = getPersistedConversationId();
         if (savedId && convs.some((c) => c.id === savedId)) {
           await loadConversation(savedId);
+        }
+        if (typeof window !== "undefined") {
+          const sp = new URLSearchParams(window.location.search);
+          const inviteCode = sp.get("invite")?.trim() || null;
+          const groupId = sp.get("group")?.trim() || null;
+          if (inviteCode || groupId) {
+            setPendingGroupInvite({ groupId, inviteCode });
+            setSplitBillOpen(true);
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete("invite");
+            cleanUrl.searchParams.delete("group");
+            window.history.replaceState({}, "", cleanUrl.toString());
+          }
         }
       } catch (err) {
         if (err instanceof ApiClientError) {
@@ -172,6 +253,20 @@ export function TwiggyGenieApp() {
     };
   }, [hydrateSession]);
 
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setInterval(() => {
+      void refreshNotificationsSafe();
+      void fetchUserOrders()
+        .then((fetched) => {
+          setOrders(fetched);
+          setLatestOrder(fetched[0] ?? null);
+        })
+        .catch(() => {});
+    }, 12_000);
+    return () => window.clearInterval(timer);
+  }, [user, refreshNotificationsSafe]);
+
   async function handleNewChat() {
     setChatError(null);
     setManualPreview(null);
@@ -181,6 +276,7 @@ export function TwiggyGenieApp() {
       setActiveTitle(created.title);
       setMessages([]);
       setChatPreviewState(null);
+      persistConvLang(created.id, voiceLanguage);
       setPersistedConversationId(created.id);
       const convs = await fetchConversations();
       setConversations(convs);
@@ -227,10 +323,45 @@ export function TwiggyGenieApp() {
     setManualPreview(null);
     setChatPreviewState(null);
     setLatestOrder(null);
+    setOrders([]);
+    setTrackedOrder(null);
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setNotificationsOpen(false);
   }
 
-  async function handleSendMessage(text: string) {
+  async function handleMarkNotificationsRead(ids: string[]) {
+    setNotificationsBusy(true);
+    try {
+      const res = await markNotificationsReadApi({ notificationIds: ids });
+      setNotifications(res.notifications);
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      // Preserve UI state
+    } finally {
+      setNotificationsBusy(false);
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    setNotificationsBusy(true);
+    try {
+      const res = await markNotificationsReadApi({ markAll: true });
+      setNotifications(res.notifications);
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      // Preserve UI state
+    } finally {
+      setNotificationsBusy(false);
+    }
+  }
+
+  async function handleSendMessage(
+    text: string,
+    overrideLanguage?: "hi-IN" | "en-IN" | "hinglish"
+  ) {
     if (isStreaming || !user) return;
+    const activeLang = overrideLanguage ?? voiceLanguage;
 
     setChatError(null);
     setLastFailedMessage(null);
@@ -243,6 +374,7 @@ export function TwiggyGenieApp() {
         convId = created.id;
         setActiveConversationId(created.id);
         setActiveTitle(created.title);
+        persistConvLang(created.id, activeLang);
         setPersistedConversationId(created.id);
       } catch (err) {
         setChatError(
@@ -252,6 +384,8 @@ export function TwiggyGenieApp() {
         );
         return;
       }
+    } else {
+      persistConvLang(convId, activeLang);
     }
 
     const optimisticUserMsg: UiMessage = {
@@ -277,6 +411,7 @@ export function TwiggyGenieApp() {
       await streamChatMessage({
         conversationId: convId,
         message: text,
+        language: activeLang,
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "status") {
@@ -302,6 +437,9 @@ export function TwiggyGenieApp() {
                       ? undefined
                       : summarizeToolPayload(event.tool, event.result) ??
                         event.errorCode,
+                    menuDishes: event.ok
+                      ? extractMenuPreviewDishes(event.tool, event.result)
+                      : undefined,
                   };
                   break;
                 }
@@ -424,6 +562,50 @@ export function TwiggyGenieApp() {
     }
   }
 
+  function handleOrderUpdated(updated: UiOrder) {
+    setOrders((prev) =>
+      prev.map((o) => (o.id === updated.id ? updated : o))
+    );
+    setLatestOrder((prev) => (prev?.id === updated.id ? updated : prev));
+    setTrackedOrder((prev) => (prev?.id === updated.id ? updated : prev));
+    void refreshNotificationsSafe();
+  }
+
+  async function handleCancelOrder(orderId: string) {
+    setCancellingOrderId(orderId);
+    setCartError(null);
+    setOrderNotice(null);
+    try {
+      const updated = await cancelOrderById(
+        orderId,
+        "Cancelled by customer from cart panel"
+      );
+      handleOrderUpdated(updated);
+      setOrderNotice({
+        type: "success",
+        message: `Order ${updated.orderNumber} was cancelled cleanly.`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : "Could not cancel order.";
+      setCartError(msg);
+      setOrderNotice({ type: "error", message: msg });
+    } finally {
+      setCancellingOrderId(null);
+    }
+  }
+
+  function handleToolCartUpdated(updatedCart: UiCart | null, notice: string) {
+    setCart(updatedCart);
+    setManualPreview(null);
+    setChatPreviewState(null);
+    setCartError(null);
+    setOrderNotice({
+      type: "success",
+      message: notice,
+    });
+  }
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -475,18 +657,45 @@ export function TwiggyGenieApp() {
         streamingStatus={streamingStatus}
         streamingTools={streamingTools}
         chatError={chatError}
+        orderNotice={orderNotice}
         canRetry={Boolean(lastFailedMessage)}
         cart={cart}
         pendingPreview={chatPreviewState}
         manualPreview={manualPreview}
-        onSendMessage={(msg) => {
-          void handleSendMessage(msg);
+        voiceLanguage={voiceLanguage}
+        activeModal={
+          splitBillOpen
+            ? "split"
+            : nutritionOpen
+              ? "nutrition"
+              : tasteProfileOpen
+                ? "taste"
+                : compareOpen
+                  ? "compare"
+                  : null
+        }
+        onChangeVoiceLanguage={(lang) => {
+          setVoiceLanguage(lang);
+          persistConvLang(activeConversationId, lang);
+        }}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onOpenNotifications={() => {
+          void refreshNotificationsSafe();
+          setNotificationsOpen(true);
+        }}
+        onOpenSplitBill={() => setSplitBillOpen(true)}
+        onOpenNutrition={() => setNutritionOpen(true)}
+        onOpenTasteProfile={() => setTasteProfileOpen(true)}
+        onOpenCompareDishes={() => setCompareOpen(true)}
+        onSendMessage={(msg, lang) => {
+          void handleSendMessage(msg, lang);
         }}
         onRetryLast={() => {
           if (lastFailedMessage) {
-            void handleSendMessage(lastFailedMessage);
+            void handleSendMessage(lastFailedMessage, voiceLanguage);
           }
         }}
+        onDismissOrderNotice={() => setOrderNotice(null)}
         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
         onOpenMobileCart={() => setMobileCartOpen(true)}
       />
@@ -496,7 +705,9 @@ export function TwiggyGenieApp() {
         preview={manualPreview}
         chatPreviewState={chatPreviewState}
         latestOrder={latestOrder}
+        orders={orders}
         busyItemId={busyItemId}
+        cancellingOrderId={cancellingOrderId}
         previewLoading={previewLoading}
         cartError={cartError}
         onUpdateQuantity={(id, qty) => {
@@ -511,15 +722,80 @@ export function TwiggyGenieApp() {
         onPreviewOrder={() => {
           void handlePreviewOrder();
         }}
+        onOpenOrderTracker={(order) => setTrackedOrder(order)}
+        onCancelOrder={(id) => {
+          void handleCancelOrder(id);
+        }}
         mobileOpen={mobileCartOpen}
         onCloseMobile={() => setMobileCartOpen(false)}
       />
+
+      {trackedOrder && (
+        <OrderTrackerModal
+          order={trackedOrder}
+          onClose={() => setTrackedOrder(null)}
+          onOrderUpdated={handleOrderUpdated}
+          onOrderFeedback={setOrderNotice}
+        />
+      )}
 
       {profileModalOpen && (
         <ProfileModal
           user={user}
           onClose={() => setProfileModalOpen(false)}
           onUpdated={(updated) => setUser(updated)}
+        />
+      )}
+
+      {splitBillOpen && (
+        <SplitBillModal
+          userCity={user.city}
+          currentUserId={user.id}
+          userDiet={user.diet}
+          initialInviteCode={pendingGroupInvite?.inviteCode ?? null}
+          initialGroupId={pendingGroupInvite?.groupId ?? null}
+          onClose={() => {
+            setSplitBillOpen(false);
+            setPendingGroupInvite(null);
+          }}
+          onCartFinalized={(updatedCart, notice) => {
+            handleToolCartUpdated(updatedCart, notice);
+            setSplitBillOpen(false);
+            setPendingGroupInvite(null);
+          }}
+        />
+      )}
+
+      {nutritionOpen && (
+        <NutritionModal
+          cart={cart}
+          onClose={() => setNutritionOpen(false)}
+          onAddedToCart={handleToolCartUpdated}
+        />
+      )}
+
+      {tasteProfileOpen && (
+        <TasteProfileModal
+          onClose={() => setTasteProfileOpen(false)}
+          onAddedToCart={handleToolCartUpdated}
+        />
+      )}
+
+      {compareOpen && (
+        <DishCompareModal
+          onClose={() => setCompareOpen(false)}
+          onAddedToCart={handleToolCartUpdated}
+        />
+      )}
+
+      {notificationsOpen && (
+        <NotificationsPanel
+          notifications={notifications}
+          unreadCount={unreadNotificationsCount}
+          busy={notificationsBusy}
+          onMarkRead={(ids) => void handleMarkNotificationsRead(ids)}
+          onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+          onClose={() => setNotificationsOpen(false)}
         />
       )}
     </div>

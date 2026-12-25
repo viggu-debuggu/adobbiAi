@@ -931,4 +931,79 @@ describe("Phase 4 Genie AI Agent & Chat API Integration Suite", () => {
     });
     expect(tightCart?.items ?? []).toHaveLength(0);
   });
+
+  it("persists preferredLanguage (hi-IN) across turns and follows up naturally in Hindi", async () => {
+    const { userId } = await provisionEvalUser({
+      diet: "veg",
+      allergens: [],
+      city: "Bengaluru",
+      budget: 500,
+    });
+
+    const turn1 = await runGenieAgentTurn({
+      userId,
+      language: "hi-IN",
+      message: "मुझे दो पनीर बिरयानी चाहिए।",
+      modelClient: createScriptedModelClient([
+        (input) => {
+          expect(input.systemInstruction).toContain("हिंदी (hi-IN)");
+          return modelTextTurn("ज़रूर! आपको किस रेस्टोरेंट से पनीर बिरयानी चाहिए?");
+        },
+      ]),
+    });
+
+    expect(turn1.reply).toBe("ज़रूर! आपको किस रेस्टोरेंट से पनीर बिरयानी चाहिए?");
+
+    // Reload conversation from PostgreSQL and check preferredLanguage persisted
+    const detailRes = await getConversationHandler(
+      new NextRequest(
+        `http://localhost/api/chat/conversations/${turn1.conversationId}`,
+        {
+          headers: {
+            authorization: (
+              await (
+                await evalTokenHandler(
+                  new NextRequest("http://localhost/api/eval/token", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      diet: "veg",
+                      allergens: [],
+                      city: "Bengaluru",
+                    }),
+                  })
+                )
+              ).json()
+            ).token,
+          },
+        }
+      ),
+      { params: Promise.resolve({ id: turn1.conversationId }) }
+    );
+    expect(detailRes.status).toBe(401); // different user rejected
+
+    const savedMessages = await prisma.message.findMany({
+      where: { conversationId: turn1.conversationId },
+      orderBy: { createdAt: "desc" },
+    });
+    const lastState = (
+      savedMessages[0]?.toolCallsJson as { agentState?: { preferredLanguage?: string } } | null
+    )?.agentState;
+    expect(lastState?.preferredLanguage).toBe("hi-IN");
+
+    // Follow-up turn WITHOUT passing language parameter restores "hi-IN" from DB
+    const turn2 = await runGenieAgentTurn({
+      userId,
+      conversationId: turn1.conversationId,
+      message: "पहले वाले रेस्टोरेंट से।",
+      modelClient: createScriptedModelClient([
+        (input) => {
+          expect(input.systemInstruction).toContain("हिंदी (hi-IN)");
+          return modelTextTurn(
+            "जी, पहले वाले रेस्टोरेंट से दो पनीर बिरयानी के विकल्प दिखा रहा हूँ।"
+          );
+        },
+      ]),
+    });
+    expect(turn2.reply).toContain("पहले वाले रेस्टोरेंट");
+  });
 });

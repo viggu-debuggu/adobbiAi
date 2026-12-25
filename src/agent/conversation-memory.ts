@@ -117,6 +117,11 @@ export function restoreAgentStateFromMessages(
     observedDishIds: [],
     lastRestaurantId: null,
     activeSpendCap: null,
+    preferredLanguage: "hi-IN",
+    sessionDietOverride: null,
+    confirmJainOverride: false,
+    pendingJainOverrideRequested: false,
+    pendingCartModification: null,
   };
 
   let turnCount = 0;
@@ -138,6 +143,16 @@ export function restoreAgentStateFromMessages(
           lastRestaurantId: saved.lastRestaurantId ?? null,
           activeSpendCap:
             typeof saved.activeSpendCap === "number" ? saved.activeSpendCap : null,
+          preferredLanguage:
+            saved.preferredLanguage === "en-IN" ||
+            saved.preferredLanguage === "hinglish" ||
+            saved.preferredLanguage === "hi-IN"
+              ? saved.preferredLanguage
+              : state.preferredLanguage ?? "hi-IN",
+          sessionDietOverride: saved.sessionDietOverride ?? null,
+          confirmJainOverride: Boolean(saved.confirmJainOverride),
+          pendingJainOverrideRequested: Boolean(saved.pendingJainOverrideRequested),
+          pendingCartModification: saved.pendingCartModification ?? null,
         };
       }
     }
@@ -148,6 +163,24 @@ export function restoreAgentStateFromMessages(
     state.activeSpendCap = latestSignals.maxBudget;
   } else if (!isExplicitOrderConfirmation(latestUserMessage)) {
     state.activeSpendCap = null;
+  }
+
+  if (latestSignals.modification.confirmJainOverride) {
+    state.confirmJainOverride = true;
+    state.pendingJainOverrideRequested = false;
+  }
+
+  if (
+    latestSignals.modification.isDietSwitchOrderIntent &&
+    latestSignals.requestedDiet
+  ) {
+    state.sessionDietOverride = latestSignals.requestedDiet;
+  } else if (
+    latestSignals.modification.isModificationRequest &&
+    latestSignals.requestedDiet &&
+    !state.sessionDietOverride
+  ) {
+    state.sessionDietOverride = latestSignals.requestedDiet;
   }
 
   const currentTurnIndex = turnCount + 1;

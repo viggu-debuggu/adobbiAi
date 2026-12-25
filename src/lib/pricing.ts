@@ -123,3 +123,33 @@ export function calculateMaxAffordableUnitPrice(
 
   return Math.max(0, maxUnit);
 }
+
+export interface DiscountedPaiseTotals {
+  preDiscountTotalPaise: number;
+  discountPaise: number;
+  finalTotalPaise: number;
+  discountInr: number;
+  finalTotalInr: number;
+}
+
+/**
+ * Applies an integer-paise discount deterministically and clamps it so it never
+ * turns negative or exceeds the pre-discount payable total.
+ */
+export function applyDiscountPaiseToTotals(
+  totals: CartTotalsBreakdown,
+  rawDiscountPaise: number | null | undefined
+): DiscountedPaiseTotals {
+  const preDiscountTotalPaise = Math.max(0, Math.round(totals.total * 100));
+  const requested = Math.max(0, Math.round(rawDiscountPaise ?? 0));
+  const discountPaise = Math.min(requested, preDiscountTotalPaise);
+  const finalTotalPaise = preDiscountTotalPaise - discountPaise;
+
+  return {
+    preDiscountTotalPaise,
+    discountPaise,
+    finalTotalPaise,
+    discountInr: Math.round(discountPaise / 100),
+    finalTotalInr: Math.max(0, Math.round(finalTotalPaise / 100)),
+  };
+}

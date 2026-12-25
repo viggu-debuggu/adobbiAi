@@ -1,20 +1,32 @@
 "use client";
 
+import { useState } from "react";
 import type { PreviewState } from "@/agent/types";
-import type { UiCart, UiOrder, UiOrderPreview } from "@/lib/frontend-api";
+import {
+  downloadOrderReceiptPdf,
+  type UiCart,
+  type UiOrder,
+  type UiOrderPreview,
+} from "@/lib/frontend-api";
+import { DishThumbnail } from "./DishThumbnail";
+import { DishNutritionDetails, NutritionDashboard } from "./NutritionDashboard";
 
 interface CartPanelProps {
   cart: UiCart | null;
   preview: UiOrderPreview | null;
   chatPreviewState: PreviewState | null;
   latestOrder: UiOrder | null;
+  orders?: UiOrder[];
   busyItemId: string | null;
+  cancellingOrderId?: string | null;
   previewLoading: boolean;
   cartError: string | null;
   onUpdateQuantity: (itemId: string, quantity: number) => void;
   onRemoveItem: (itemId: string) => void;
   onClearCart: () => void;
   onPreviewOrder: () => void;
+  onOpenOrderTracker?: (order: UiOrder) => void;
+  onCancelOrder?: (orderId: string) => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
@@ -24,22 +36,35 @@ export function CartPanel({
   preview,
   chatPreviewState,
   latestOrder,
+  orders = [],
   busyItemId,
+  cancellingOrderId = null,
   previewLoading,
   cartError,
   onUpdateQuantity,
   onRemoveItem,
   onClearCart,
   onPreviewOrder,
+  onOpenOrderTracker,
+  onCancelOrder,
   mobileOpen = false,
   onCloseMobile,
 }: CartPanelProps) {
+  const [confirmCancelOrderId, setConfirmCancelOrderId] = useState<string | null>(
+    null
+  );
+  const [expandedNutritionItemId, setExpandedNutritionItemId] = useState<
+    string | null
+  >(null);
   const hasItems = Boolean(cart && cart.items.length > 0);
   const effectiveTotal = preview?.total ?? cart?.total ?? 0;
   const requiresHighValueDoubleCheck =
     effectiveTotal > 2000 ||
     Boolean(preview?.requiresDoubleCheck) ||
     Boolean(chatPreviewState?.requiresDoubleCheck);
+
+  const displayedOrders =
+    orders.length > 0 ? orders.slice(0, 3) : latestOrder ? [latestOrder] : [];
 
   const confirmationStatus = (() => {
     if (chatPreviewState) {
@@ -63,9 +88,11 @@ export function CartPanel({
     <div className="flex h-full flex-col bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">Your Cart</h2>
+          <h2 className="font-display text-[15px] font-semibold text-slate-900">
+            Your Cart
+          </h2>
           <p className="text-[11px] text-slate-500">
-            Live backend totals & ETA
+            Live backend totals &amp; ETA
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -102,7 +129,7 @@ export function CartPanel({
         )}
 
         {!hasItems ? (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-center">
             <div className="text-sm font-medium text-slate-700">
               Cart is empty
             </div>
@@ -143,12 +170,19 @@ export function CartPanel({
                 const isBusy = busyItemId === item.id;
                 return (
                   <li key={item.id} className="p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-900">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <DishThumbnail
+                        name={item.name}
+                        imageUrl={item.imageUrl}
+                        cuisine={cart.restaurant?.cuisine}
+                        vegType={item.vegType}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-slate-900">
                           {item.name}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
                           <span>₹{item.unitPrice} each</span>
                           <span>· {item.vegType}</span>
                           {item.jainFriendly && (
@@ -158,12 +192,12 @@ export function CartPanel({
                           )}
                         </div>
                       </div>
-                      <div className="text-xs font-semibold text-slate-900">
+                      <div className="text-xs font-semibold text-slate-900 tabular-nums">
                         ₹{item.lineTotal}
                       </div>
                     </div>
 
-                    <div className="mt-2 flex items-center justify-between">
+                    <div className="mt-2.5 flex items-center justify-between pl-[4.125rem]">
                       <div className="inline-flex items-center rounded-lg border border-slate-200">
                         <button
                           type="button"
@@ -176,7 +210,7 @@ export function CartPanel({
                         >
                           −
                         </button>
-                        <span className="px-2.5 text-xs font-medium text-slate-900">
+                        <span className="px-2.5 text-xs font-medium text-slate-900 tabular-nums">
                           {item.quantity}
                         </span>
                         <button
@@ -192,21 +226,48 @@ export function CartPanel({
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => onRemoveItem(item.id)}
-                        className="text-[11px] font-medium text-slate-400 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        Remove
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedNutritionItemId((prev) =>
+                              prev === item.id ? null : item.id
+                            )
+                          }
+                          className="text-[11px] font-medium text-orange-700 hover:underline"
+                        >
+                          {expandedNutritionItemId === item.id
+                            ? "Hide nutrition"
+                            : item.nutrition?.available &&
+                                item.nutrition.calories != null
+                              ? `${item.nutrition.calories} kcal · Details`
+                              : "Nutrition info"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onRemoveItem(item.id)}
+                          className="text-[11px] font-medium text-slate-400 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
+
+                    {expandedNutritionItemId === item.id && (
+                      <div className="mt-2.5 pl-[4.125rem]">
+                        <DishNutritionDetails
+                          nutrition={item.nutrition}
+                          quantity={item.quantity}
+                        />
+                      </div>
+                    )}
                   </li>
                 );
               })}
             </ul>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-1.5">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs space-y-1.5 tabular-nums">
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal</span>
                 <span>₹{cart?.subtotal ?? 0}</span>
@@ -221,11 +282,23 @@ export function CartPanel({
                   {cart?.deliveryFee === 0 ? "Free" : `₹${cart?.deliveryFee ?? 0}`}
                 </span>
               </div>
+              {(cart?.discountAmount ?? 0) > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Group discount</span>
+                  <span>−₹{cart?.discountAmount ?? 0}</span>
+                </div>
+              )}
               <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-semibold text-slate-900">
                 <span>Total</span>
                 <span>₹{cart?.total ?? 0}</span>
               </div>
             </div>
+
+            <NutritionDashboard
+              title="Cart Nutrition Summary"
+              summary={cart?.nutritionSummary}
+              compact
+            />
 
             {requiresHighValueDoubleCheck && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -257,24 +330,35 @@ export function CartPanel({
                   <span className="font-semibold text-slate-900">
                     Order Preview
                   </span>
-                  <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-700">
+                  <span className="rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-700 tabular-nums">
                     ~{preview.etaMinutes} min ETA
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-600">
                   {preview.restaurant.name} · {preview.deliveryAddress}
                 </div>
-                <ul className="space-y-1 border-y border-slate-100 py-2 text-[11px] text-slate-700">
+                <ul className="space-y-1.5 border-y border-slate-100 py-2 text-[11px] text-slate-700">
                   {preview.items.map((item) => (
-                    <li key={item.dishId} className="flex justify-between">
-                      <span>
-                        {item.quantity}× {item.name}
+                    <li
+                      key={item.dishId}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <DishThumbnail
+                          name={item.name}
+                          size="sm"
+                        />
+                        <span className="truncate">
+                          {item.quantity}× {item.name}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-medium tabular-nums">
+                        ₹{item.lineTotal}
                       </span>
-                      <span>₹{item.lineTotal}</span>
                     </li>
                   ))}
                 </ul>
-                <div className="space-y-1 text-[11px] text-slate-600">
+                <div className="space-y-1 text-[11px] text-slate-600 tabular-nums">
                   <div className="flex justify-between">
                     <span>Subtotal</span>
                     <span>₹{preview.subtotal}</span>
@@ -291,6 +375,12 @@ export function CartPanel({
                         : `₹${preview.deliveryFee}`}
                     </span>
                   </div>
+                  {(preview.discountAmount ?? 0) > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Group discount</span>
+                      <span>−₹{preview.discountAmount ?? 0}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between pt-1 text-xs font-semibold text-slate-900">
                     <span>Preview Total</span>
                     <span>₹{preview.total}</span>
@@ -308,26 +398,151 @@ export function CartPanel({
 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            Confirmation Status
+            Current Checkout Status
           </div>
           <div className="mt-1 font-medium text-slate-800">
             {confirmationStatus}
           </div>
-          {latestOrder && (
-            <div className="mt-2.5 border-t border-slate-200 pt-2 text-[11px] text-slate-600">
-              <div className="flex items-center justify-between font-medium text-slate-800">
-                <span>{latestOrder.orderNumber}</span>
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                  {latestOrder.status}
-                </span>
-              </div>
-              <div className="mt-0.5">
-                {latestOrder.restaurant.name} · ₹{latestOrder.total} · ~
-                {latestOrder.etaMinutes} min
-              </div>
+          {hasItems && effectiveTotal > 0 && (
+            <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Active cart total: ₹{effectiveTotal}
             </div>
           )}
         </div>
+
+        {displayedOrders.length > 0 && (
+          <div
+            className="rounded-xl border border-slate-200 bg-white p-3 text-xs space-y-2.5"
+            aria-label="Placed orders history"
+          >
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Placed Orders ({displayedOrders.length})
+            </div>
+
+            {displayedOrders.map((ord) => {
+              const canCancel =
+                ord.status === "PLACED" ||
+                ord.status === "CONFIRMED" ||
+                ord.status === "ACCEPTED";
+              const isCancelling = cancellingOrderId === ord.id;
+              const isConfirming = confirmCancelOrderId === ord.id;
+              const badgeCls =
+                ord.status === "CANCELLED"
+                  ? "bg-rose-50 text-rose-700"
+                  : ord.status === "DELIVERED"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-orange-50 text-orange-700";
+
+              return (
+                <div
+                  key={ord.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5 text-[11px] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-900">
+                      {ord.orderNumber}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeCls}`}
+                    >
+                      {ord.status.replace(/_/g, " ")}
+                    </span>
+                  </div>
+
+                  <div className="text-slate-600 tabular-nums">
+                    {ord.restaurant.name} · ₹{ord.total} · ~{ord.etaMinutes} min
+                  </div>
+
+                  {ord.items && ord.items.length > 0 && (
+                    <div className="flex items-center gap-2.5 rounded-lg border border-slate-200/70 bg-white p-2">
+                      <DishThumbnail
+                        name={ord.items[0].name}
+                        imageUrl={ord.items[0].imageUrl}
+                        cuisine={ord.restaurant.cuisine}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1 text-[11px] text-slate-700">
+                        <div className="truncate font-medium">
+                          {ord.items[0].quantity}× {ord.items[0].name}
+                        </div>
+                        {ord.items.length > 1 && (
+                          <div className="text-[10px] text-slate-500">
+                            +{ord.items.length - 1} more item(s)
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isConfirming && canCancel ? (
+                    <div
+                      role="alertdialog"
+                      aria-label={`Confirm cancellation of ${ord.orderNumber}`}
+                      className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-[11px] space-y-2"
+                    >
+                      <p className="font-medium text-rose-900">
+                        Cancel {ord.orderNumber}? This cannot be reversed.
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isCancelling}
+                          onClick={() => setConfirmCancelOrderId(null)}
+                          className="flex-1 rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Keep
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCancelling}
+                          onClick={() => {
+                            setConfirmCancelOrderId(null);
+                            onCancelOrder?.(ord.id);
+                          }}
+                          className="flex-1 rounded bg-rose-600 px-2 py-1 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          {isCancelling ? "Cancelling..." : "Confirm Cancel"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      {onOpenOrderTracker && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrderTracker(ord)}
+                          className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:border-orange-300 hover:bg-orange-50/60"
+                        >
+                          Track &amp; Map
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadOrderReceiptPdf(ord.id, ord.orderNumber)
+                        }
+                        aria-label={`Download receipt for ${ord.orderNumber}`}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                      >
+                        Receipt
+                      </button>
+                      {canCancel && onCancelOrder && (
+                        <button
+                          type="button"
+                          disabled={isCancelling}
+                          onClick={() => setConfirmCancelOrderId(ord.id)}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          {isCancelling ? "Cancelling..." : "Cancel Order"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

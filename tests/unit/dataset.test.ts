@@ -6,6 +6,7 @@ import {
   IntentRecordSchema,
   RestaurantRecordSchema,
 } from "@twiggy/shared";
+import { DISH_FALLBACK_IMAGE_URL, resolveDishImageUrl } from "@/lib/dish-images";
 
 const dataDir = path.resolve(process.cwd(), "data");
 
@@ -59,5 +60,29 @@ describe("Official Twiggy Genie dataset invariants & Zod validation", () => {
       "soy",
       "tree_nut",
     ]);
+  });
+
+  it("maps every dish to an existing local food photograph or verified fallback asset", () => {
+    const dishes = rawDishes.map((d) => DishRecordSchema.parse(d));
+    const publicDir = path.resolve(process.cwd(), "public");
+    const verifiedDiskPaths = new Set<string>();
+    let exactCount = 0;
+    let fallbackCount = 0;
+
+    for (const d of dishes) {
+      const imageUrl = resolveDishImageUrl(d.name);
+      const diskPath = path.join(publicDir, imageUrl.replace(/^\//, ""));
+      if (!verifiedDiskPaths.has(diskPath)) {
+        expect(fs.existsSync(diskPath)).toBe(true);
+        expect(fs.statSync(diskPath).size).toBeGreaterThan(2000);
+        verifiedDiskPaths.add(diskPath);
+      }
+      if (imageUrl === DISH_FALLBACK_IMAGE_URL) fallbackCount++;
+      else exactCount++;
+    }
+
+    expect(exactCount).toBe(2869);
+    expect(fallbackCount).toBe(131);
+    expect(exactCount + fallbackCount).toBe(3000);
   });
 });
