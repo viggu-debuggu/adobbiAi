@@ -5,6 +5,7 @@ FROM base AS deps
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json ./packages/shared/package.json
 COPY packages/mcp/package.json ./packages/mcp/package.json
+COPY prisma/schema.prisma ./prisma/schema.prisma
 RUN npm ci
 
 FROM base AS builder

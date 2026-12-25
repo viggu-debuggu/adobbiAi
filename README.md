@@ -205,7 +205,14 @@ npm run eval
 
 ## Deployment
 
-Full managed PostgreSQL, migration, build, health-check, and multi-request `/mcp` deployment steps live in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Twiggy Genie deploys cleanly on **Vercel as a single Next.js application from repository root `.`** (do not use multi-service `vercel.json`; `@twiggy/mcp` is an internal workspace library transpiled by Next.js and `/mcp` is exposed directly by `src/app/mcp/route.ts`).
+
+- **Vercel Settings**: Root Directory `.`, Framework Preset `Next.js`, `postinstall: "prisma generate"`, `runtime = "nodejs"` + `maxDuration = 60` on `/api/chat` and `/mcp`, and pooled managed PostgreSQL `DATABASE_URL`.
+- **Public MCP Endpoint**: `https://<your-vercel-domain>/mcp` (`Authorization: Bearer <TOKEN>` via `/api/eval/token`).
+- **Database One-Time Setup** *(run separately with a direct PostgreSQL URL, never during every deploy)*: `npx prisma migrate deploy`, `npm run db:seed`, `npm run nutrition:enrich`.
+- **Serverless SSE Note**: `POST /mcp` and `DELETE /mcp` are fully serverless-safe via `mcp_sessions`; long-lived SSE streams (`GET /mcp`, `/api/orders/[id]/stream`) are bounded by function execution duration and use UI HTTP polling fallbacks cleanly.
+
+Full managed PostgreSQL, Vercel settings, environment variable names, health checks, and multi-request `/mcp` curl checks live in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ---
 

@@ -8,6 +8,8 @@ import { DomainError, handleRouteError } from "@/lib/errors";
 import { apiSuccess } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 function formatSseEvent(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;

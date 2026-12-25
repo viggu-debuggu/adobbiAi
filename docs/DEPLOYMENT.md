@@ -28,7 +28,33 @@ Configure these server-side environment variables in your hosting provider (neve
 
 ---
 
-## 3. Container & Bare-Metal Build, Migrate & Seed Sequence
+## 3. Vercel Single-Project Deployment (Recommended)
+
+Deploy Twiggy Genie as a **single Next.js monolith deployment** on Vercel — do **not** configure a multi-service `vercel.json`. `@twiggy/mcp` and `@twiggy/shared` remain internal npm workspace libraries bundled automatically via `next.config.ts` (`transpilePackages`).
+
+### Exact Vercel Dashboard Settings
+- **Root Directory**: `.` *(leave blank / repository root; never set to `app` or `packages/mcp`)*
+- **Framework Preset**: `Next.js`
+- **Install Command**: `npm install` *(runs `postinstall: "prisma generate"` cleanly)*
+- **Build Command**: `npm run build` *(`next build`)*
+- **Public App URL**: `https://<your-vercel-domain>`
+- **Public MCP Endpoint**: `https://<your-vercel-domain>/mcp` *(authenticated via `Authorization: Bearer <TOKEN>` from `/api/eval/token` or `/api/auth/login`)*
+- **Function Runtime & Timeout**: `src/app/api/chat/route.ts` and `src/app/mcp/route.ts` explicitly export `runtime = "nodejs"` and `maxDuration = 60` (compatible with Vercel Hobby/Pro plans).
+
+### Managed PostgreSQL Migration & One-Time Seeding
+Database schema migrations, catalog seeding, and nutrition enrichment must **not** execute inside Vercel's per-deploy build step. Instead, run them once (or per schema release) from a trusted terminal using a **direct** PostgreSQL connection string (`DATABASE_URL` without PgBouncer transaction pooling), while configuring Vercel's runtime `DATABASE_URL` with your provider's **pooled** connection string (e.g., Neon `-pooler` or Supabase `?pgbouncer=true&connection_limit=1`):
+
+```bash
+# Run locally or in CI against direct managed PostgreSQL URL:
+npx prisma migrate deploy
+npm run db:seed
+npm run nutrition:enrich
+npm run db:verify
+```
+
+---
+
+## 4. Container & Bare-Metal Build Sequence
 
 Docker image build (multi-stage non-root Node 22 container in [Dockerfile](../Dockerfile)):
 ```bash
@@ -97,6 +123,8 @@ curl -i -s -X DELETE https://YOUR-DOMAIN/mcp \
 ---
 
 ## 5. Deployment Notes & Constraints
-- **Modular Monolith**: Next.js App Router, Commerce REST APIs, Genie AI agent, and `/mcp` deploy together as a single service backed by PostgreSQL.
-- **Serverless Considerations**: `POST /mcp` and `DELETE /mcp` work across stateless workers via PostgreSQL `mcp_sessions` rehydration. Persistent `GET /mcp` SSE streams depend on host execution timeout limits and do not replay server-pushed events across workers without an external event broker.
-- **Local Verification vs Hosted Deployment**: All automated suites and compiled `next start` checks have been verified locally; hosted deployment has not yet been executed automatically.
+- **Modular Monolith**: Next.js App Router, Commerce REST APIs, Genie AI agent, and `/mcp` deploy together as a single service backed by PostgreSQL (`src/lib/db.ts` reuses a global singleton `PrismaClient` across warm serverless invocations).
+- **MCP Persistence & Long-Lived SSE Limitations on Vercel Serverless**:
+  - `POST /mcp` (`enableJsonResponse: true`) and `DELETE /mcp` work reliably across stateless serverless invocations via PostgreSQL `mcp_sessions` cold-worker rehydration (`src/mcp/session-store.ts`).
+  - Persistent `GET /mcp` and `GET /api/orders/[id]/stream` SSE streams are bounded by serverless function execution timeouts (`maxDuration`) and in-memory event broadcasting; UI views (`OrderTrackerModal`, `SplitBillModal`) maintain automatic HTTP polling fallback cleanly.
+- **Local Verification vs Hosted Deployment**: All automated suites (`npm test`), production build (`npm run build`), database verification (`npm run db:verify`), and live compiled `verify-mcp-inspector.ts` checks have been verified locally; hosted Vercel deployment awaits user trigger.

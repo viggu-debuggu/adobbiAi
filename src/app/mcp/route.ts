@@ -17,6 +17,8 @@ import {
 } from "@/mcp/session-store";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 function jsonRpcError(
   httpStatus: number,
