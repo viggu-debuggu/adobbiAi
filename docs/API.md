@@ -85,3 +85,15 @@ Supported `OrderStatus` lifecycle states: `PLACED` → `CONFIRMED` → `PREPARIN
 | `GET /api/chat/conversations/:id` | JWT / Cookie | Fetches full message & tool-trace history (`403` across users, `404` if missing). |
 | `DELETE /api/chat/conversations/:id` | JWT / Cookie | Deletes owned conversation (`403` across users). |
 | `POST /api/chat` | JWT / Cookie | Runs multi-turn Gemini + MCP orchestration (`stream: true` emits SSE `status`, `tool_call`, `tool_result`, `delta`, `done`, `error`). Returns `503 MODEL_UNAVAILABLE` if `GEMINI_API_KEY` is missing. |
+
+---
+
+## 8. Contextual Suggestions, Group Ordering, Notifications, Ratings & Intelligence APIs
+
+| Method & Path | Auth | Behavior & Status Codes |
+| --- | --- | --- |
+| `GET /api/suggestions` | JWT / Cookie | `200 OK`: returns time-of-day meal slot (`breakfast`, `lunch`, `evening_snacks`, `dinner`), optional fail-graceful Open-Meteo weather snapshot (`available: false` without fabrication on error), and real open DB dishes filtered by user `diet`, verified allergens, and budget. Read-only; never modifies cart or orders. |
+| `GET/POST /api/groups`, `PATCH /api/groups/:id`, `POST /api/groups/join`, `/participants`, `/items`, `/payments`, `/finalize`, `GET /api/groups/:id/receipt` | JWT / Cookie | Group ordering with compact invite codes/links (`GRP-...`), independent participant `dietPreference` (`veg`/`jain`/`eggetarian`/`nonveg`), permanent allergen enforcement, Hamilton integer-paise split reconciliation (`EQUAL` / `ITEM_BASED`), clamped `discountPaise`, explicit `"Simulated payment — no real money will be charged."`, and organizer-only atomic cart finalization (`409` if already finalized). |
+| `GET /api/notifications`, `POST /api/notifications/read` | JWT / Cookie | User-scoped deduplicated order lifecycle alerts and unread count. |
+| `GET/POST /api/reviews/dishes`, `/api/reviews/restaurants`, `PATCH/DELETE /api/reviews/.../:id` | JWT / Cookie (reads public) | Delivered-order-gated ratings (`1–5` stars), XSS sanitization, duplicate prevention, and owner-only edits/deletes. |
+| `GET/POST /api/nutrition`, `/api/nutrition/today`, `/api/nutrition/goals`, `/api/nutrition/logs`, `POST /api/cart/modify`, `GET/POST /api/reorder`, `GET/DELETE /api/taste-profile`, `POST /api/dishes/compare` | JWT / Cookie (`POST /api/nutrition` requires `ADMIN_API_KEY`) | Nutrition filtering/daily goal tracker, explicit-confirm dynamic cart swaps, history-backed safe reorders, user taste profile with non-destructive reset, and side-by-side dish comparison. |

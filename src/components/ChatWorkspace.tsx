@@ -4,10 +4,12 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { PreviewState, ToolTraceEntry } from "@/agent/types";
 import {
   extractMenuPreviewDishes,
+  fetchContextualSuggestionsApi,
   formatToolDisplayName,
   summarizeToolPayload,
   type ToolActivityItem,
   type UiCart,
+  type UiContextualSuggestions,
   type UiMessage,
   type UiOrderPreview,
   type UiUser,
@@ -128,6 +130,36 @@ export function ChatWorkspace({
   const [speaking, setSpeaking] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState("");
+  const [contextualOpen, setContextualOpen] = useState(false);
+  const [contextualLoading, setContextualLoading] = useState(false);
+  const [contextualData, setContextualData] =
+    useState<UiContextualSuggestions | null>(null);
+  const [contextualError, setContextualError] = useState<string | null>(null);
+
+  async function handleToggleContextualPicks() {
+    if (contextualOpen) {
+      setContextualOpen(false);
+      return;
+    }
+    setContextualOpen(true);
+    setContextualLoading(true);
+    setContextualError(null);
+    try {
+      const tz =
+        typeof Intl !== "undefined"
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : "Asia/Kolkata";
+      const data = await fetchContextualSuggestionsApi({
+        city: user.city,
+        timeZone: tz,
+      });
+      setContextualData(data);
+    } catch {
+      setContextualError("Could not load meal-time suggestions right now.");
+    } finally {
+      setContextualLoading(false);
+    }
+  }
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
@@ -495,6 +527,93 @@ export function ChatWorkspace({
                       {promptText}
                     </button>
                   ))}
+                </div>
+
+                <div className="mt-4 border-t border-slate-100 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Need inspiration for this time of day?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleContextualPicks()}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700"
+                    >
+                      {contextualOpen
+                        ? "Hide Time & Weather Picks"
+                        : "Time & Weather Picks"}
+                    </button>
+                  </div>
+
+                  {contextualOpen && (
+                    <div
+                      aria-label="Time and weather safe picks"
+                      className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-2.5"
+                    >
+                      {contextualLoading ? (
+                        <p className="text-slate-500">
+                          Checking meal window &amp; safe picks...
+                        </p>
+                      ) : contextualError ? (
+                        <p className="text-rose-700">{contextualError}</p>
+                      ) : contextualData ? (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900">
+                              {contextualData.mealSlotLabel} ({user.city})
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+                              {contextualData.weather.available
+                                ? `${contextualData.weather.conditionLabel}${
+                                    contextualData.weather.temperatureC != null
+                                      ? ` · ${contextualData.weather.temperatureC}°C`
+                                      : ""
+                                  }`
+                                : "Live weather unavailable"}
+                            </span>
+                          </div>
+                          {contextualData.suggestions.length === 0 ? (
+                            <p className="text-[11px] text-slate-500">
+                              No matching open dishes found right now for your{" "}
+                              {user.diet} and allergen constraints.
+                            </p>
+                          ) : (
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              {contextualData.suggestions.slice(0, 4).map((s) => (
+                                <button
+                                  key={s.dishId}
+                                  type="button"
+                                  onClick={() =>
+                                    onSendMessage(
+                                      `Order 1 ${s.name} from ${s.restaurantName}`
+                                    )
+                                  }
+                                  className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white p-2 text-left hover:border-orange-300"
+                                >
+                                  <img
+                                    src={s.imageUrl}
+                                    alt={s.name}
+                                    className="h-10 w-10 shrink-0 rounded-md object-cover bg-slate-100"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate font-semibold text-slate-900">
+                                      {s.name}
+                                    </div>
+                                    <div className="truncate text-[10px] text-slate-500">
+                                      {s.restaurantName} · ₹{s.price} · {s.reasonTag}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <p className="text-[10px] text-slate-500">
+                            {contextualData.disclaimer}
+                          </p>
+                        </>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -22,10 +22,20 @@ Configure these server-side environment variables in your hosting provider (neve
 | `GEMINI_API_KEY` | Yes (for AI chat) | Server-side key from Google AI Studio | Powers `/api/chat` (`@google/genai`) |
 | `GEMINI_MODEL` | Optional | `gemini-3.5-flash-lite` | Target Gemini model ID |
 | `MCP_SESSION_TTL_MINUTES` | Optional | `30` | Idle expiration in minutes for PostgreSQL-backed `mcp_sessions` |
+| `ADMIN_API_KEY` | Yes (prod) | High-entropy random secret | Timing-safe `x-admin-key` secret for `POST /api/orders/:id/status`, `/api/orders/:id/simulate`, and `POST /api/nutrition` |
+| `ENABLE_ORDER_SIMULATOR` | Optional | `false` | Set `"true"` only if authenticated customers may run demo `/simulate` in production |
+| `ENABLE_LIVE_WEATHER` | Optional | `true` | Enables live Open-Meteo lookups on `GET /api/suggestions` (falls back gracefully on timeout/offline) |
 
 ---
 
-## 3. Build, Migrate & Seed Sequence
+## 3. Container & Bare-Metal Build, Migrate & Seed Sequence
+
+Docker image build (multi-stage non-root Node 22 container in [Dockerfile](../Dockerfile)):
+```bash
+docker build -t twiggy-genie:latest .
+```
+
+Bare-metal release commands:
 
 Execute these exact package commands during release:
 

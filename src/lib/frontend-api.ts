@@ -1918,3 +1918,56 @@ export async function downloadGroupReceiptPdf(groupId: string): Promise<void> {
   const blob = await res.blob();
   triggerBlobDownload(blob, `twiggy-group-receipt-${groupId}.pdf`);
 }
+
+export interface UiContextualSuggestions {
+  mealSlot: "breakfast" | "lunch" | "evening_snacks" | "dinner";
+  mealSlotLabel: string;
+  localHour: number;
+  timeZone: string;
+  weather: {
+    available: boolean;
+    provider: string;
+    city: string;
+    conditionLabel: string | null;
+    weatherBucket: "RAINY_OR_COOL" | "HOT_OR_SUNNY" | "MODERATE" | null;
+    temperatureC: number | null;
+    precipitationMm: number | null;
+    weatherCode: number | null;
+    reason: string | null;
+  };
+  recommendedCategories: string[];
+  disclaimer: string;
+  suggestions: Array<{
+    dishId: string;
+    name: string;
+    price: number;
+    vegType: "veg" | "egg" | "nonveg";
+    jainFriendly: boolean;
+    spiceLevel: number;
+    imageUrl: string;
+    restaurantId: string;
+    restaurantName: string;
+    cuisine: string;
+    city: string;
+    reasonTag: string;
+  }>;
+}
+
+export async function fetchContextualSuggestionsApi(params?: {
+  city?: string;
+  timeZone?: string;
+  mealSlot?: "breakfast" | "lunch" | "evening_snacks" | "dinner";
+}): Promise<UiContextualSuggestions> {
+  const qs = new URLSearchParams();
+  if (params?.city) qs.set("city", params.city);
+  if (params?.timeZone) qs.set("tz", params.timeZone);
+  if (params?.mealSlot) qs.set("meal_slot", params.mealSlot);
+  const queryStr = qs.toString();
+  const res = await fetch(`/api/suggestions${queryStr ? `?${queryStr}` : ""}`, {
+    credentials: "include",
+  });
+  const data = await parseApiJson<{
+    contextualSuggestions: UiContextualSuggestions;
+  }>(res);
+  return data.contextualSuggestions;
+}

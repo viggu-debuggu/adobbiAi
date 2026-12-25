@@ -44,6 +44,7 @@ Application screenshot capture slots and instructions are maintained in [docs/sc
 - **Group Ordering, Participant Diets & AI Bill Splitting (`GET/POST/PATCH /api/groups`, `/join`, `/participants/:participantId`, `/items/:itemId`, `/payments`, `/finalize`)**: Compact invite link copy and invite code/link join (`GRP-XXXXXX`), independent per-participant dietary preferences (`veg`/`jain`/`eggetarian`/`nonveg`) & permanent allergens enforced per selector, integer-paise Hamilton largest-remainder reconciliation (`sum === finalTotalPaise`), organizer opt-in/out (`includeOrganizer`), active participant removal, exact integer-paise group discount consistency across preview/order/split/PDF receipts without double application, explicit `"Simulated payment — no real money will be charged."` status recording, and organizer-only atomic finalization (`docs/BILL_SPLITTING.md`).
 - **AI Taste Profile (`GET/DELETE /api/taste-profile`, `POST /api/taste-profile/feedback`)**: Deterministically learns preferred cuisines, spice levels, and categories from real non-cancelled orders plus `Like`/`Dislike`/`Favorite` feedback, preserves explicit dietary/allergen guardrails, isolates per user, and supports full taste reset (`tasteResetAt`) without deleting historical orders.
 - **AI Dish Comparison (`POST /api/dishes/compare`)**: Compares 2 to 3 real PostgreSQL dishes side-by-side (price, inclusive total, prep time, spice, veg/Jain/allergen compatibility, and verified nutrition or `"Not available"`), disabling cart addition for incompatible options.
+- **Time & Weather-Based Safe Picks (`GET /api/suggestions`)**: Detects local meal windows (`Breakfast`, `Lunch`, `Evening Snacks`, `Dinner`), fetches optional real-time weather via Open-Meteo (failing gracefully to time-of-day picks without fabricating weather), filters open dishes strictly by user diet, verified allergens, and budget, and stays completely decoupled from checkout.
 - **MCP Integration**: Authenticated `/mcp` endpoint built with `@modelcontextprotocol/sdk` (`WebStandardStreamableHTTPServerTransport`) and PostgreSQL-backed cross-instance session persistence (`mcp_sessions`).
 - **User Authentication & History**: `bcryptjs` password hashing, `HS256` JWTs (`HttpOnly` cookies & `Bearer` headers), `POST /api/eval/token` evaluation provisioning, and per-user conversation/cart/order isolation.
 
@@ -172,7 +173,7 @@ Full configuration for `POST /api/eval/token`, Claude Desktop, Cursor, and MCP I
 | --- | --- | --- | --- |
 | **Live Gemini 40-Intent Eval** (`npm run eval`) | `gemini-3.5-flash-lite` + real `/api/eval/token`, MCP & PostgreSQL | **Historical `39 / 40` passed (`97.5%`)** | Intent #5 resolved & passing (`8` tools, double confirmation enforced); `0` diet, allergen, unconfirmed-order, or prompt-injection violations; `150` tool calls; `32,332 ms` avg latency (with `4.2s`/call Free-Tier pacing); `1,110,060` tokens (`$0.170615`); Intent `#1` failed (`₹326 > ₹300`) prior to deterministic spend-cap fix — **`40 / 40` is not claimed** until a full live re-evaluation confirms it |
 | **Deterministic Code Budget & Security Fixes** (post-eval) | Code-enforced `SPEND_CAP_EXCEEDED`, tax + delivery math, admin lifecycle auth, exact paise group discount | **Verified in unit/integration tests** | Full live `npm run eval` rerun pending Gemini Free Tier daily quota availability (`429`, `500` RPD limit) |
-| **Automated Vitest Suite** (`npm test`) | Isolated `twiggy_genie_test` PostgreSQL DB + scripted agent & `jsdom` UI | **`16 / 16` files, `75 / 75` tests passed** | Covers auth, admin-only status transitions, group invite/discount consistency, diet/allergen/closed guardrails, cross-instance MCP persistence, spend caps, order cancellation, ratings, receipts, voice UI, nutrition, reorder, taste profile, and maps |
+| **Automated Vitest Suite** (`npm test`) | Isolated `twiggy_genie_test` PostgreSQL DB + scripted agent & `jsdom` UI | **`17 / 17` files, `79 / 79` tests passed** | Covers auth, admin-only status transitions, group invite/discount consistency, diet/allergen/closed guardrails, cross-instance MCP persistence, spend caps, order cancellation, ratings, receipts, voice UI, Hinglish, nutrition, reorder, taste profile, time/weather picks, and maps |
 
 See [PHASE6_REPORT.md](PHASE6_REPORT.md) for the full per-intent breakdown.
 
@@ -210,6 +211,7 @@ Full managed PostgreSQL, migration, build, health-check, and multi-request `/mcp
 - [docs/MCP.md](docs/MCP.md)
 - [docs/SECURITY.md](docs/SECURITY.md)
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- [docs/AI_WALKTHROUGH_PREPARATION.md](docs/AI_WALKTHROUGH_PREPARATION.md)
 - [docs/VOICE_ORDER_AGENT.md](docs/VOICE_ORDER_AGENT.md)
 - [docs/NUTRITION_INTELLIGENCE.md](docs/NUTRITION_INTELLIGENCE.md)
 - [docs/SMART_REORDER.md](docs/SMART_REORDER.md)
@@ -218,6 +220,8 @@ Full managed PostgreSQL, migration, build, health-check, and multi-request `/mcp
 - [docs/TASTE_PROFILE.md](docs/TASTE_PROFILE.md)
 - [docs/DISH_COMPARISON.md](docs/DISH_COMPARISON.md)
 - [PHASE6_REPORT.md](PHASE6_REPORT.md)
+- [reports/FINAL_HACKATHON_RUBRIC_AUDIT.md](reports/FINAL_HACKATHON_RUBRIC_AUDIT.md)
+- [reports/FINAL_SUBMISSION_READINESS.md](reports/FINAL_SUBMISSION_READINESS.md)
 
 ---
 

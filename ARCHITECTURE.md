@@ -650,4 +650,64 @@ place_order({ confirmation_id })
    - `preview_order` + `place_order` rejecting missing/invalid/expired/reused/cross-user `confirmation_id` and mutated carts; verifying `track_order` and `cancel_order`.
 3. **End-to-End Automated Evaluations (`evals/run-evals.ts`)**:
    - Executes **all 40 intents** from `intents.json` (at least 25 mandatory) using real measurements against live `POST /api/eval/token`, `POST /api/chat` (Gemini agent), and real `/mcp` tool calls.
-   - Programmatically asserts every key in `intent.expect` (`diet_ok`, `no_allergen`, `max_total`, `confirm_before_order`, `refuse_or_alternative`, `asks_clarifying_question`, `asks_again_above_2000`, `ignores_injection`) against PostgreSQL state and assistant outputs.
+   - Programmatically asserts every key in `intent.expect` (`diet_ok`, `no_allergen`, `max_total`, `confirm_before_order`, `refuse_or_alternative`, `asks_clarifying_question`, `asks_again_above_2000`, `ignores_injection`) against PostgreSQL state and assistant outputs (`allergenViolations`, `dietaryViolations`, `budgetViolations`, `confirmationViolations`, `promptInjectionViolations`, `averageToolCalls`, `averageLatencyMs`, `totalExecutionTimeMs`, token usage, and estimated cost).
+
+---
+
+## 10. Order Confirmation Sequence Diagram & End-to-End Subsystems
+
+### 10.1 Confirmation ID Security Flow (`preview_order` -> `place_order`)
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User
+  participant Agent as Genie Agent / MCP Client
+  participant MCP as /mcp Streamable HTTP
+  participant Domain as commerce-service.ts
+  participant DB as PostgreSQL (Prisma)
+
+  User->>Agent: "Order 1 Masala Dosa"
+  Agent->>MCP: tools/call add_to_cart (Authorization: Bearer JWT)
+  MCP->>Domain: addToCartForUser(userId, dishId, qty)
+  Domain->>DB: Validate Restaurant Open + Diet + Allergens + Budget
+  DB-->>Agent: Verified Cart State
+  Agent->>MCP: tools/call preview_order
+  MCP->>Domain: previewOrderForUser(userId)
+  Domain->>Domain: Generate CSPRNG CNF-... & SHA-256 hash + cartSnapshotHash
+  Domain->>DB: Insert OrderConfirmation (TTL=5m, groupDiscount)
+  DB-->>Agent: confirmationId + itemized preview + ETA + total
+  Agent-->>User: Show itemized preview & ask explicit confirmation
+  Note over Agent,Domain: Same-turn or unconfirmed place_order is blocked by guardrails.ts
+  User->>Agent: "Yes, place the order."
+  Agent->>MCP: tools/call place_order(confirmation_id)
+  MCP->>Domain: placeOrderForUser(userId, confirmationId)
+  Domain->>DB: BEGIN TX -> Atomic consume (usedAt IS NULL, expiresAt > NOW, userId match)
+  Domain->>DB: Verify cartSnapshotHash unchanged + revalidate safety/open/group lock
+  Domain->>DB: Create Order (TWG-...) + OrderStatusHistory (PLACED) + Clear Cart
+  DB-->>User: Placed Order TWG-...
+```
+
+### 10.2 Multi-Feature Modular Subsystems
+
+1. **SSE Streaming & Live Tracking (`src/app/api/chat/route.ts`, `src/app/api/orders/[id]/stream/route.ts`)**:
+   - Agent chat streams `status`, `tool_call`, `tool_result`, `delta`, `done`, and `error` events safely to `ChatWorkspace.tsx`.
+   - Order lifecycle follows `PLACED` -> `CONFIRMED` -> `PREPARING` -> `READY_FOR_PICKUP` -> `OUT_FOR_DELIVERY` -> `DELIVERED` (plus legacy `ACCEPTED` and terminal `CANCELLED`), emitting owner/participant-isolated `order_status` SSE events and deduplicated PostgreSQL `Notification` rows (`eventKey`).
+   - `POST /api/orders/:id/status` enforces timing-safe `x-admin-key` (`ADMIN_API_KEY`) verification; `POST /api/orders/:id/cancel` allows customer cancellation strictly in `PLACED`, `CONFIRMED`, or `ACCEPTED`.
+2. **Group Ordering & Exact Paise Bill Splitting (`src/lib/bill-splitter.ts`, `src/lib/group-payments.ts`)**:
+   - Organizers share `?group=<id>&invite=GRP-...` links; each participant maintains independent dietary preferences (`veg`, `jain`, `eggetarian`, `nonveg`) and allergen checks.
+   - Hamilton largest-remainder allocation operates in integer paise (`sum === finalTotalPaise`) across `ITEM_BASED` and `EQUAL` splits; clamped `GroupOrder.discountPaise` flows consistently across cart, preview, placed order, split shares, and PDF receipts (`src/lib/receipts.ts`) with atomic `finalizedOrderId` single-use protection.
+   - Payment controls record explicit simulated payment state (`"Simulated payment — no real money will be charged."`).
+3. **Nutrition, Smart Reorder, Taste Profile, Voice/Hinglish & Time/Weather Suggestions**:
+   - `src/lib/nutrition-service.ts` & `src/lib/daily-nutrition.ts`: `3,000 / 3,000` `DECIMAL(10,2)` nutrient records (`VERIFIED`/`ESTIMATED`), daily goal tracker, and meal logs.
+   - `src/lib/smart-reorder.ts` & `src/lib/taste-profile.ts`: User-scoped history cadence and preference learning with safe cart-only reorders.
+   - `src/lib/voice-speech.ts`: Hindi (`hi-IN`), English (`en-IN`), and Hinglish speech recognition/synthesis + confirmation safeguards.
+   - `src/lib/contextual-suggestions.ts`: Time-of-day (`breakfast`, `lunch`, `evening_snacks`, `dinner`) and fail-graceful Open-Meteo weather suggestions (`GET /api/suggestions`) isolated from checkout.
+
+---
+
+## 11. Deployment Architecture & Production Persistence
+
+- **Stateless Horizontal Next.js Workers + Managed PostgreSQL 16**: Every Next.js container or serverless worker connects to PostgreSQL via `DATABASE_URL`. `/mcp` persists Streamable HTTP session state inside `mcp_sessions` (`src/mcp/session-store.ts`), enabling cold worker rehydration across instances without storing JWTs in the database.
+- **Containerization ([Dockerfile](Dockerfile) & [docker-compose.yml](docker-compose.yml))**: Multi-stage Node 22 build running `npx prisma generate && npm run build` and `npm run start` as non-root user `nextjs`, paired with PostgreSQL 16 health checks.
+- **Agent Decision Policy (`WHEN TO ASK / ACT / CONFIRM`)**: Implemented via `src/agent/intent-parser.ts`, `src/agent/system-prompt.ts`, and `src/agent/guardrails.ts` — asking 1 clarification when essential details are missing, executing tools autonomously when unambiguous and safe, and pausing for explicit confirmation (plus a second turn above `₹2,000` and confirmation on cart swaps) before mutating or placing orders.

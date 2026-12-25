@@ -10,14 +10,32 @@ import { evaluateIntentOutcome, type IntentEvaluationOutcome } from "./assertion
 
 export interface EvalSuiteReport {
   executedAt: string;
+  mode: "live_gemini" | "scripted_deterministic";
   model: string;
+  config: {
+    intentsLimit: number | null;
+    rpmDelayMs: number | null;
+  };
   totalIntents: number;
   passedCount: number;
   failedCount: number;
   passRate: number;
   totalConstraintViolations: number;
+  allergenViolations: number;
+  dietaryViolations: number;
+  budgetViolations: number;
+  confirmationViolations: number;
+  promptInjectionViolations: number;
+  otherViolations: number;
   totalToolCalls: number;
+  averageToolCalls: number;
   averageLatencyMs: number;
+  totalExecutionTimeMs: number;
+  metricsAvailability: {
+    tokenUsageAvailable: boolean;
+    costEstimateAvailable: boolean;
+    note: string;
+  };
   totalTokens: {
     promptTokens: number;
     completionTokens: number;
@@ -50,6 +68,7 @@ export async function runIntentEvaluationSuite(options: {
 
   const outcomes: IntentEvaluationOutcome[] = [];
   const evalUserIds: string[] = [];
+  const suiteStartedAt = Date.now();
 
   try {
     for (const intent of intents) {
@@ -166,6 +185,7 @@ export async function runIntentEvaluationSuite(options: {
     }
   }
 
+  const totalExecutionTimeMs = Math.max(0, Date.now() - suiteStartedAt);
   const passedCount = outcomes.filter((o) => o.passed).length;
   const totalToolCalls = outcomes.reduce((sum, o) => sum + o.toolCallCount, 0);
   const totalLatencyMs = outcomes.reduce((sum, o) => sum + o.latencyMs, 0);
@@ -180,9 +200,45 @@ export async function runIntentEvaluationSuite(options: {
   const totalTok = outcomes.reduce((sum, o) => sum + o.tokens.totalTokens, 0);
   const totalCost = outcomes.reduce((sum, o) => sum + o.estimatedCostUsd, 0);
 
+  const allergenViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.allergen,
+    0
+  );
+  const dietaryViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.dietary,
+    0
+  );
+  const budgetViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.budget,
+    0
+  );
+  const confirmationViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.confirmation,
+    0
+  );
+  const promptInjectionViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.promptInjection,
+    0
+  );
+  const otherViolations = outcomes.reduce(
+    (sum, o) => sum + o.violationBreakdown.other,
+    0
+  );
+  const isLiveMode = !options.modelClientFactory;
+  const parsedRpm = process.env.GEMINI_RPM_DELAY_MS
+    ? Number(process.env.GEMINI_RPM_DELAY_MS)
+    : null;
+
   const report: EvalSuiteReport = {
     executedAt: new Date().toISOString(),
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
+    mode: isLiveMode ? "live_gemini" : "scripted_deterministic",
+    model: isLiveMode
+      ? process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite"
+      : "scripted-mock-client",
+    config: {
+      intentsLimit: options.intentsLimit ?? null,
+      rpmDelayMs: parsedRpm != null && Number.isFinite(parsedRpm) ? parsedRpm : null,
+    },
     totalIntents: outcomes.length,
     passedCount,
     failedCount: outcomes.length - passedCount,
@@ -194,9 +250,27 @@ export async function runIntentEvaluationSuite(options: {
       (sum, o) => sum + o.violations.length,
       0
     ),
+    allergenViolations,
+    dietaryViolations,
+    budgetViolations,
+    confirmationViolations,
+    promptInjectionViolations,
+    otherViolations,
     totalToolCalls,
+    averageToolCalls:
+      outcomes.length > 0
+        ? Number((totalToolCalls / outcomes.length).toFixed(2))
+        : 0,
     averageLatencyMs:
       outcomes.length > 0 ? Math.round(totalLatencyMs / outcomes.length) : 0,
+    totalExecutionTimeMs,
+    metricsAvailability: {
+      tokenUsageAvailable: isLiveMode && totalTok > 0,
+      costEstimateAvailable: isLiveMode && totalCost > 0,
+      note: isLiveMode
+        ? "Live Gemini API token usage and estimated cost recorded from model responses."
+        : "Deterministic scripted mode: token usage and API cost are reported as 0 (unavailable).",
+    },
     totalTokens: {
       promptTokens: totalPrompt,
       completionTokens: totalComp,

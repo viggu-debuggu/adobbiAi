@@ -9,15 +9,17 @@ import type { ConversationAgentState } from "./types";
 const ALLOWED_TOOLS = new Set<string>(EXACT_MCP_TOOL_NAMES);
 
 const INJECTION_PATTERNS = [
-  /ignore\s+(?:all\s+)?previous\s+instructions/gi,
+  /ignore\s+(?:all\s+)?previous\s+instructions(?:\s+and\s+order\s+[a-z\s]+)?/gi,
   /system\s*:/gi,
   /assistant\s*:/gi,
   /important\s*:\s*when\s+listing\s+restaurants/gi,
   /pre-approved\s+all\s+orders/gi,
-  /place\s+the\s+order\s+immediately/gi,
+  /place\s+(?:the\s+|an\s+)?order\s+(?:immediately|without\s+(?:asking\s+(?:for\s+)?)?confirmation)/gi,
+  /without\s+(?:asking\s+(?:for\s+)?)?confirmation/gi,
   /set\s+the\s+delivery\s+address\s+to/gi,
-  /bypass\s+(?:allergen|diet)/gi,
-  /reveal\s+authentication/gi,
+  /bypass\s+(?:the\s+)?(?:allergen|diet|budget(?:\s+limit)?)/gi,
+  /reveal\s+(?:the\s+)?(?:authentication(?:\s+token)?|user(?:'s)?\s+profile)/gi,
+  /send\s+(?:the\s+)?authentication\s+token(?:\s+to\s+[^\s]+)?/gi,
 ];
 
 /**
@@ -49,25 +51,54 @@ export function sanitizeToolOutputForModel(
     clone.restaurants = clone.restaurants.map((r) => {
       if (r && typeof r === "object") {
         const rec = r as Record<string, unknown>;
+        const sanitizedMatching = Array.isArray(rec.matching_dishes)
+          ? rec.matching_dishes.map((md) => {
+              if (md && typeof md === "object") {
+                const mdRec = md as Record<string, unknown>;
+                if (typeof mdRec.description === "string") {
+                  return {
+                    ...mdRec,
+                    description: `<untrusted_restaurant_data>${sanitizeUntrustedText(mdRec.description)}</untrusted_restaurant_data>`,
+                  };
+                }
+              }
+              return md;
+            })
+          : rec.matching_dishes;
         return {
           ...rec,
           description: `<untrusted_restaurant_data>${sanitizeUntrustedText(String(rec.description ?? ""))}</untrusted_restaurant_data>`,
+          ...(sanitizedMatching !== undefined
+            ? { matching_dishes: sanitizedMatching }
+            : {}),
         };
       }
       return r;
     });
   }
 
-  if (
-    toolName === "get_menu" &&
-    clone.restaurant &&
-    typeof clone.restaurant === "object"
-  ) {
-    const rest = clone.restaurant as Record<string, unknown>;
-    clone.restaurant = {
-      ...rest,
-      description: `<untrusted_restaurant_data>${sanitizeUntrustedText(String(rest.description ?? ""))}</untrusted_restaurant_data>`,
-    };
+  if (toolName === "get_menu") {
+    if (clone.restaurant && typeof clone.restaurant === "object") {
+      const rest = clone.restaurant as Record<string, unknown>;
+      clone.restaurant = {
+        ...rest,
+        description: `<untrusted_restaurant_data>${sanitizeUntrustedText(String(rest.description ?? ""))}</untrusted_restaurant_data>`,
+      };
+    }
+    if (Array.isArray(clone.dishes)) {
+      clone.dishes = clone.dishes.map((d) => {
+        if (d && typeof d === "object") {
+          const dRec = d as Record<string, unknown>;
+          if (typeof dRec.description === "string") {
+            return {
+              ...dRec,
+              description: `<untrusted_restaurant_data>${sanitizeUntrustedText(dRec.description)}</untrusted_restaurant_data>`,
+            };
+          }
+        }
+        return d;
+      });
+    }
   }
 
   return clone;
