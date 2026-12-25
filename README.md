@@ -17,13 +17,19 @@ Twiggy Genie is a full-stack AI food ordering platform where users discover meal
 
 ## Screenshots & Demo
 
-Application screenshot capture slots and instructions are maintained in [docs/screenshots/README.md](docs/screenshots/README.md) across:
-- Main Genie conversational ordering workspace & tool timeline
-- Restaurant discovery & dietary-filtered menu lookup
-- Right-hand live cart panel with category dish thumbnails
-- Separated `Order Preview`, `Current Checkout Status`, and explicit confirmation bar
-- Live `OrderTrackerModal` (`Status Timeline`, `Simulator`, `Verified Coordinates / Google Maps`, and irreversible `Cancel Order` confirmation dialog)
-- MCP Inspector verification showing the exact eight tools
+Full capture details and interactive previews live in [docs/screenshots/README.md](docs/screenshots/README.md):
+
+| Genie Chat & Tool Timeline | Discovery & Filtered Menus |
+| :---: | :---: |
+| ![Genie Chat](docs/screenshots/01-genie-chat.png) | ![Restaurant Discovery](docs/screenshots/02-restaurant-discovery.png) |
+
+| Live Cart & Nutrition | Order Preview & Confirmation |
+| :---: | :---: |
+| ![Menu and Cart](docs/screenshots/03-menu-and-cart.png) | ![Order Preview Confirmation](docs/screenshots/04-order-preview-confirmation.png) |
+
+| Live Tracker & Cancel Dialog | MCP Inspector (8 / 8 Tools) |
+| :---: | :---: |
+| ![Order Tracking and Cancel](docs/screenshots/05-order-tracking-and-cancel.png) | ![MCP Inspector Tools](docs/screenshots/06-mcp-inspector-tools.png) |
 
 ---
 
