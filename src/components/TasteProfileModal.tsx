@@ -25,6 +25,7 @@ export function TasteProfileModal({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -125,7 +126,12 @@ export function TasteProfileModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-          {error && (
+          {notice && (
+          <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+            {notice}
+          </div>
+        )}
+        {error && (
             <div
               role="alert"
               className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-700"

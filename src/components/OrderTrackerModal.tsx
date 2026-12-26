@@ -136,9 +136,18 @@ export function OrderTrackerModal({
       setOrder(updated);
       onOrderUpdated(updated);
     });
-    const timer = window.setInterval(() => {
-      void refreshOrder();
-    }, 10_000);
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await simulateOrderStep(initialOrder.id);
+        setOrder(updated);
+        onOrderUpdated(updated);
+        if (updated.status === "DELIVERED" || updated.status === "CANCELLED") {
+          window.clearInterval(timer);
+        }
+      } catch {
+        void refreshOrder();
+      }
+    }, 20_000);
     return () => {
       unsubscribe();
       window.clearInterval(timer);
