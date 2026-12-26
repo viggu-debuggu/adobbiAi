@@ -295,7 +295,8 @@ export async function createMcpToolExecutor(params: {
           mcpResult.content as Array<{ type: string; text?: string }>
         ).find((c) => c.type === "text")?.text;
 
-        let parsedPayload: Record<string, unknown> = {};
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let parsedPayload: any = {};
       if (rawText) { try { parsedPayload = JSON.parse(rawText); } catch { parsedPayload = { error: { code: "MCP_TOOL_ERROR", message: rawText } }; } }
         const durationMs = Date.now() - started;
 
