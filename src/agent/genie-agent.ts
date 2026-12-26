@@ -316,6 +316,18 @@ export async function runGenieAgentTurn(params: RunGenieAgentParams) {
     }
 
     if (!finalReply) {
+      const summaryTurn = await modelClient.generateTurn({
+        systemInstruction,
+        contents,
+        functionDeclarations: [],
+      });
+      finalReply = redactSecrets(summaryTurn.text.trim());
+      if (finalReply) {
+        onEvent?.({ type: "delta", text: finalReply });
+      }
+    }
+
+    if (!finalReply) {
       finalReply =
         "I have updated your request. Please check your cart or clarify how you would like to proceed.";
       onEvent?.({ type: "delta", text: finalReply });
