@@ -302,7 +302,10 @@ export async function createMcpToolExecutor(params: {
           );
         }
 
-        const cleanedArgs = Object.fromEntries(Object.entries(args ?? {}).filter(([, v]) => v !== null && v !== undefined));
+        const decl = GENIE_FUNCTION_DECLARATIONS.find((d) => d.name === typedName);
+      const allowedKeys = new Set(Object.keys(((decl?.parametersJsonSchema as { properties?: Record<string, unknown> } | undefined)?.properties) ?? {}));
+      const rawEntries = Object.entries(args ?? {}).map(([k, v]) => [k === "vegetable" ? "vegetarian" : k, v] as const);
+      const cleanedArgs = Object.fromEntries(rawEntries.filter(([k, v]) => v !== null && v !== undefined && (allowedKeys.size === 0 || allowedKeys.has(k))));
       const mcpResult = await client.callTool({ name: typedName, arguments: cleanedArgs });
 
         const rawText = (
