@@ -26,7 +26,7 @@ const globalForPrisma = globalThis as unknown as {
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
-    datasources: { db: { url: resolveDatabaseUrl() } },
+    ...(resolveDatabaseUrl() ? { datasources: { db: { url: resolveDatabaseUrl() } } } : {}),
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
     transactionOptions: { maxWait: 10000, timeout: 20000 },
   });
