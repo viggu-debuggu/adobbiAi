@@ -818,7 +818,7 @@ export async function checkCartSpendCapForUser(
   ) {
     throw new DomainError(
       "CART_RESTAURANT_CONFLICT",
-      `Cart already contains items from restaurant ${cart.restaurantId}. Pass replaceCart=true to switch restaurants.`,
+      `Cart already contains items from restaurant ${cart.restaurantId}. Stop and ask the user for explicit confirmation before switching restaurants.`,
       409
     );
   }

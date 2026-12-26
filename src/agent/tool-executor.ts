@@ -235,6 +235,20 @@ export async function createMcpToolExecutor(params: {
           observedDishIdsThisOrPriorTurns: observedDishIds,
         });
 
+      if (toolName === "add_to_cart" && args?.replace_cart === true) {
+        const userConfirmedSwitch =
+          /\b(yes|yeah|yep|confirm|replace|switch|clear|go ahead|sure|ok|okay|do it)\b/i.test(
+            latestUserMessage
+          );
+        if (!userConfirmedSwitch) {
+          throw new DomainError(
+            "CONFIRMATION_REQUIRED",
+            "Cannot replace the existing cart without explicit user confirmation. Show the proposed dish, restaurant switch warning, and price, then ask the user to confirm.",
+            409
+          );
+        }
+      }
+
         const typedName = toolName as McpToolName;
         const statusLabel = STATUS_LABEL_MAP[typedName] ?? "Running tool...";
         onEvent?.({ type: "status", message: statusLabel });
