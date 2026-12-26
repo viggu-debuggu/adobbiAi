@@ -36,7 +36,7 @@ export function handleRouteError(error: unknown): NextResponse {
   ) {
     return apiError(
       "DATABASE_UNAVAILABLE",
-      "Database service is offline. Please start Docker Desktop (PostgreSQL on port 5434) and try again.",
+      "Database is temporarily busy or waking up. Please try again in a few seconds.",
       503
     );
   }
