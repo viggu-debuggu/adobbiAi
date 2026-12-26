@@ -495,7 +495,34 @@ export async function createMcpToolExecutor(params: {
         const message = redactSecrets(
           err instanceof Error ? err.message : "Tool blocked"
         );
-        const errorPayload = { error: { code: errorCode, message } };
+        if (message.includes("Cannot replace the existing cart")) {
+        const confirmPayload = {
+          status: "confirmation_required",
+          action_required: "STOP_RETRY_CONFIRMATION",
+          message:
+            message +
+            " Do NOT call add_to_cart again in this turn. Ask the user to confirm switching restaurants first.",
+        };
+        const typedName = toolName as McpToolName;
+        onEvent?.({
+          type: "tool_result",
+          tool: typedName,
+          ok: true,
+          result: confirmPayload,
+        });
+        return {
+          sanitizedForModel: confirmPayload,
+          traceEntry: {
+            tool: typedName,
+            statusLabel: "Waiting for restaurant-switch confirmation",
+            inputSummary: safeInput,
+            ok: true,
+            resultSummary: confirmPayload,
+            durationMs,
+          },
+        };
+      }
+      const errorPayload = { error: { code: errorCode, message } };
         const typedName = toolName as McpToolName;
 
         onEvent?.({
