@@ -288,16 +288,15 @@ export async function createMcpToolExecutor(params: {
           );
         }
 
-        const mcpResult = await client.callTool({
-          name: typedName,
-          arguments: args ?? {},
-        });
+        const cleanedArgs = Object.fromEntries(Object.entries(args ?? {}).filter(([, v]) => v !== null && v !== undefined));
+      const mcpResult = await client.callTool({ name: typedName, arguments: cleanedArgs });
 
         const rawText = (
           mcpResult.content as Array<{ type: string; text?: string }>
         ).find((c) => c.type === "text")?.text;
 
-        const parsedPayload = rawText ? JSON.parse(rawText) : {};
+        let parsedPayload: Record<string, unknown> = {};
+      if (rawText) { try { parsedPayload = JSON.parse(rawText); } catch { parsedPayload = { error: { code: "MCP_TOOL_ERROR", message: rawText } }; } }
         const durationMs = Date.now() - started;
 
         if (mcpResult.isError) {
