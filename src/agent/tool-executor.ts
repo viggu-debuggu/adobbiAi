@@ -175,6 +175,7 @@ export async function createMcpToolExecutor(params: {
   const { userId, latestUserMessage, state, currentTurnIndex } = params;
   const observedDishIds = new Set<string>(state.observedDishIds);
   const cachedMenus = new Map<string, Record<string, unknown>>();
+  let cartItemCount = 0;
 
   const server = createTwiggyMcpServer(
     createAuthenticatedMcpHandlers(userId, {
@@ -212,7 +213,8 @@ export async function createMcpToolExecutor(params: {
       for (const id of extractDishIdsFromToolResult("view_cart", parsedCart)) {
         observedDishIds.add(id);
       }
-      if (parsedCart.restaurant?.id) {
+      cartItemCount = Array.isArray(parsedCart.items) ? parsedCart.items.length : 0;
+        if (parsedCart.restaurant?.id) {
         state.lastRestaurantId = parsedCart.restaurant.id;
       }
     }
@@ -226,6 +228,9 @@ export async function createMcpToolExecutor(params: {
       const safeInput = JSON.parse(redactSecrets(JSON.stringify(args ?? {})));
 
       try {
+        if (toolName === "add_to_cart" && args?.replace_cart === true && cartItemCount === 0) {
+          args = { ...args, replace_cart: false };
+        }
         enforceAgentToolGuardrails({
           toolName,
           args: args ?? {},
@@ -406,7 +411,11 @@ export async function createMcpToolExecutor(params: {
             message: "Waiting for your confirmation...",
           });
         }
+        if (typedName === "view_cart" || typedName === "add_to_cart") {
+          cartItemCount = Array.isArray(parsedPayload?.items) ? parsedPayload.items.length : cartItemCount;
+        }
         if (typedName === "place_order") {
+          cartItemCount = 0;
           state.pendingPreview = null;
         }
 
