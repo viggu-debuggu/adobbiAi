@@ -36,7 +36,9 @@ export async function GET() {
       byCity.set(r.city, list);
     }
 
+    await prisma.dish.deleteMany({ where: { id: { startsWith: "DEXP_" } } });
     let created = 0;
+    let nextNum = 5001;
     const citiesSeeded: string[] = [];
 
     for (const [city, cityRestaurants] of byCity.entries()) {
@@ -44,7 +46,7 @@ export async function GET() {
       if (!target) continue;
 
       for (const item of CATALOG) {
-        const dishId = `DEXP_${target.id}_${item.key}`;
+        const dishId = `D${String(nextNum++).padStart(4, "0")}`;
         await prisma.dish.upsert({
           where: { id: dishId },
           update: {},
