@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 
 function resolveDatabaseUrl(): string | undefined {
-  const raw = process.env.DATA_DATABASE_URL_POOLED || process.env.DATABASE_URL;
+  const raw = process.env.DATABASE_URL || process.env.DATA_DATABASE_URL;
   if (!raw) return undefined;
   try {
     const u = new URL(raw);
