@@ -245,38 +245,44 @@ export async function runDatasetImport(): Promise<{
   const { restaurants, dishes, duplicateDishNameCount } =
     loadAndValidateDataset(dataDir);
 
-  for (const r of restaurants) {
-    await prisma.restaurant.upsert({
-      where: { id: r.id },
-      update: {
-        name: r.name,
-        city: r.city,
-        cuisine: r.cuisine,
-        description: r.description,
-        lat: r.lat,
-        lng: r.lng,
-        rating: r.rating,
-        openHours: r.open_hours,
-        isOpen: r.is_open,
-        priceBand: r.price_band,
-      },
-      create: {
-        id: r.id,
-        name: r.name,
-        city: r.city,
-        cuisine: r.cuisine,
-        description: r.description,
-        lat: r.lat,
-        lng: r.lng,
-        rating: r.rating,
-        openHours: r.open_hours,
-        isOpen: r.is_open,
-        priceBand: r.price_band,
-      },
-    });
+  const restaurantBatchSize = 50;
+  for (let i = 0; i < restaurants.length; i += restaurantBatchSize) {
+    const batch = restaurants.slice(i, i + restaurantBatchSize);
+    await prisma.$transaction(
+      batch.map((r) =>
+        prisma.restaurant.upsert({
+          where: { id: r.id },
+          update: {
+            name: r.name,
+            city: r.city,
+            cuisine: r.cuisine,
+            description: r.description,
+            lat: r.lat,
+            lng: r.lng,
+            rating: r.rating,
+            openHours: r.open_hours,
+            isOpen: r.is_open,
+            priceBand: r.price_band,
+          },
+          create: {
+            id: r.id,
+            name: r.name,
+            city: r.city,
+            cuisine: r.cuisine,
+            description: r.description,
+            lat: r.lat,
+            lng: r.lng,
+            rating: r.rating,
+            openHours: r.open_hours,
+            isOpen: r.is_open,
+            priceBand: r.price_band,
+          },
+        })
+      )
+    );
   }
 
-  const batchSize = 250;
+  const batchSize = 100;
   for (let i = 0; i < dishes.length; i += batchSize) {
     const batch = dishes.slice(i, i + batchSize);
     await prisma.$transaction(
