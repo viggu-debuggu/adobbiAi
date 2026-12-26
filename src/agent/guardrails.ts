@@ -198,6 +198,27 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         400
       );
     }
+
+    // Prevent silent dish replacement before user confirms proposed modification preview
+    if (state.pendingCartModification) {
+      const mod = state.pendingCartModification;
+      const targetsPendingSwap =
+        mod.targetDishId === dishId ||
+        (args.mode === "remove" && mod.sourceDishId === dishId) ||
+        Boolean(args.replace_cart);
+      if (
+        targetsPendingSwap &&
+        (mod.createdAtTurnIndex >= currentTurnIndex ||
+          !isModificationConfirmation(latestUserMessage))
+      ) {
+        throw new DomainError(
+          "MODIFICATION_CONFIRMATION_REQUIRED",
+          `Cannot modify the cart silently. Present the price difference (${mod.priceDelta >= 0 ? "+" : ""}Rs. ${mod.priceDelta}) and ask for explicit confirmation first.`,
+          409
+        );
+      }
+    }
+
     if (
       observedDishIdsThisOrPriorTurns.size > 0 &&
       !observedDishIdsThisOrPriorTurns.has(dishId)
@@ -210,58 +231,32 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
     }
   }
 
-  // Cart modification confirmation gate
-  if (toolName === "modify_cart_item" || toolName === "remove_from_cart") {
-    const mod = state.pendingCartModification;
-    if (mod && !mod.confirmed) {
-      const targetDishId = typeof args.dish_id === "string" ? args.dish_id.trim() : "";
-      if (targetDishId === mod.targetDishId || targetDishId === mod.sourceDishId) {
-        if (mod.createdAtTurnIndex >= currentTurnIndex) {
-          throw new DomainError(
-            "MODIFICATION_CONFIRMATION_REQUIRED",
-            `Replacing or removing an item (delta Rs. ${mod.priceDelta}) requires explicit user confirmation in the next turn.`,
-            409
-          );
-        }
-        if (!isModificationConfirmation(latestUserMessage)) {
-          throw new DomainError(
-            "MODIFICATION_CONFIRMATION_REQUIRED",
-            "User has not explicitly confirmed modifying/removing the cart item.",
-            409
-          );
-        }
-        mod.confirmed = true;
-      }
-    }
-  }
-
   // Order placement hard gates
   if (toolName === "place_order") {
     if (!state.pendingPreview) {
       throw new DomainError(
         "CONFIRMATION_PREVIEW_REQUIRED",
-        "Cannot call place_order before calling preview_order in this conversation.",
+        "You must call preview_order, show the complete itemized summary to the user, and wait for their explicit confirmation before calling place_order.",
         409
       );
     }
 
     const preview = state.pendingPreview;
-
-    // Never allow confirmation_id injection unless it matches pending preview
     const passedConfirmationId =
       typeof args.confirmation_id === "string" ? args.confirmation_id.trim() : "";
+
     if (!passedConfirmationId || passedConfirmationId !== preview.confirmationId) {
       throw new DomainError(
-        "CONFIRMATION_ID_MISMATCH",
-        "Provided confirmation_id does not match the active preview_order confirmation_id.",
+        "INVALID_CONFIRMATION_STATE",
+        "The confirmation_id does not match the latest active preview_order. Call preview_order again and confirm.",
         409
       );
     }
 
-    if (Date.now() > new Date(preview.expiresAt).getTime()) {
+    if (new Date(preview.expiresAt).getTime() <= Date.now()) {
       throw new DomainError(
-        "PREVIEW_EXPIRED",
-        "Order preview has expired. Run preview_order again and ask for confirmation.",
+        "CONFIRMATION_EXPIRED",
+        "The preview confirmation has expired (> 5 minutes). Call preview_order again and ask the user to confirm.",
         409
       );
     }
@@ -303,27 +298,59 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         409
       );
     }
+
+    // Spend cap enforcement
+    if (
+      typeof state.activeSpendCap === "number" &&
+      state.activeSpendCap > 0 &&
+      preview.totalAmount > state.activeSpendCap
+    ) {
+      throw new DomainError(
+        "SPEND_CAP_EXCEEDED",
+        `Order total ₹${preview.totalAmount} exceeds your maximum budget ₹${state.activeSpendCap}. Ask user to confirm or reduce items.`,
+        409
+      );
+    }
   }
 }
 
-/**
- * Validates that outbound place_order confirmation matches tool result and prevents hallucinated order IDs.
- */
-export function isOrderHallucinationRisk(
-  assistantText: string,
-  actualOrderId: string | null
-): boolean {
-  const claimsOrderPlaced =
-    /(order\s+(has\s+been\s+)?placed|order\s+confirmed|order\s+id\s*[:#])/i.test(assistantText);
-  if (claimsOrderPlaced && !actualOrderId) {
-    return true;
+export function extractDishIdsFromToolResult(
+  toolName: string,
+  payload: unknown
+): string[] {
+  if (!payload || typeof payload !== "object") {
+    return [];
   }
-  return false;
-}
+  const obj = payload as Record<string, unknown>;
+  const ids: string[] = [];
 
-export function normalizeToolName(name: string): McpToolName {
-  if (!ALLOWED_TOOLS.has(name)) {
-    throw new DomainError("TOOL_NOT_ALLOWED", `Unknown tool ${name}`, 403);
+  if (toolName === "get_menu" && Array.isArray(obj.dishes)) {
+    for (const d of obj.dishes) {
+      if (d && typeof d === "object" && typeof (d as Record<string, unknown>).dish_id === "string") {
+        ids.push(String((d as Record<string, unknown>).dish_id));
+      }
+    }
   }
-  return name as McpToolName;
+
+  if (toolName === "search_restaurants" && Array.isArray(obj.restaurants)) {
+    for (const r of obj.restaurants) {
+      if (r && typeof r === "object" && Array.isArray((r as Record<string, unknown>).matching_dishes)) {
+        for (const md of (r as Record<string, unknown>).matching_dishes as unknown[]) {
+          if (md && typeof md === "object" && typeof (md as Record<string, unknown>).dish_id === "string") {
+            ids.push(String((md as Record<string, unknown>).dish_id));
+          }
+        }
+      }
+    }
+  }
+
+  if (toolName === "view_cart" && Array.isArray(obj.items)) {
+    for (const item of obj.items) {
+      if (item && typeof item === "object" && typeof (item as Record<string, unknown>).dish_id === "string") {
+        ids.push(String((item as Record<string, unknown>).dish_id));
+      }
+    }
+  }
+
+  return ids;
 }
