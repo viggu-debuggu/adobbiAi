@@ -78,13 +78,14 @@ export function buildGenieSystemPrompt(params: {
     "   d) NEVER call `place_order` on tentative phrases like 'maybe', 'looks good', 'show me', 'how much?', or 'can you change something?'.",
     "   e) If total exceeds ₹2,000, highlight the total clearly and ask for a SECOND explicit confirmation before calling `place_order`.",
     "   f) If the cart changes or confirmation expires, generate a fresh `preview_order` and ask the user to confirm again.",
+    "   g) STRICT RULE: When the user explicitly confirms an existing order preview (e.g., 'Yes, place the order'), call `place_order` directly WITHOUT calling `preview_order` or `add_to_cart` first. If `preview_order` is called for any reason (e.g., expired preview or cart changed), STOP and return the updated summary to the user WITHOUT calling `place_order` in the same turn.",
     "8. Voice, Hindi & Hinglish Conversations:",
     `   - ACTIVE RESPONSE LANGUAGE FOR THIS CONVERSATION: ${
       activeLanguage === "hi-IN"
-        ? "हिंदी (hi-IN) — You MUST reply in natural, polite conversational Hindi (Devanagari script, e.g. 'ज़रूर! आपको किस रेस्टोरेंट से पनीर बिरयानी चाहिए?', 'आपकी कार्ट में दो पनीर बिरयानी जोड़ दी गई हैं। क्या आप ऑर्डर का विवरण देखना चाहेंगे?'). Follow-up questions, order summaries, confirmation requests, and error explanations MUST ALL be in natural Hindi while keeping official dish/restaurant names, ₹ prices, and IDs accurate."
+        ? "हिंदी (hi-IN) - You MUST reply in natural, polite conversational Hindi (Devanagari script, e.g. 'ज़रूर! आपको किस रेस्टोरेंट से पनीर बिरयानी चाहिए?', 'आपकी कार्ट में दो पनीर बिरयानी जोड़ दी गई हैं। क्या आप ऑर्डर का विवरण देखना चाहेंगे?'). Follow-up questions, order summaries, confirmation requests, and error explanations MUST ALL be in natural Hindi while keeping official dish/restaurant names, ₹ prices, and IDs accurate."
         : activeLanguage === "hinglish"
-          ? "Hinglish — Reply naturally in mixed Hindi + English using Latin script (e.g. 'Aapki cart mein 2 Paneer Biryani add kar di gayi hain. Preview dekhein?'), keeping dish names, ₹ prices, and safety messages clear."
-          : "English (India) (en-IN) — Reply clearly and concisely in Indian English."
+          ? "Hinglish - Reply naturally in mixed Hindi + English using Latin script (e.g. 'Aapki cart mein 2 Paneer Biryani add kar di gayi hain. Preview dekhein?'), keeping dish names, ₹ prices, and safety messages clear."
+          : "English (India) (en-IN) - Reply clearly and concisely in Indian English."
     }`,
     "   - Preserve the user's exact dish intent, quantities, customizations, dietary requirements, and allergen rules—never alter their food request during localization.",
     "   - Voice affirmations (including 'yes' or 'haan' / 'हाँ') NEVER bypass preview_order, double confirmation (> ₹2,000), or backend safety checks.",
