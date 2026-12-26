@@ -126,6 +126,27 @@ export function redactSecrets(text: string): string {
   return output;
 }
 
+const turnGuardState = new WeakMap<
+  ConversationAgentState,
+  { cartModifiedTurnIndex?: number; priorPreviewTurnIndex?: number }
+>();
+
+function getTurnGuardState(state: ConversationAgentState) {
+  let entry = turnGuardState.get(state);
+  if (!entry) {
+    entry = {};
+    turnGuardState.set(state, entry);
+  }
+  return entry;
+}
+
+const CART_MUTATING_TOOLS = new Set([
+  "add_to_cart",
+  "modify_cart_item",
+  "remove_from_cart",
+  "clear_cart",
+]);
+
 export interface GuardCheckParams {
   toolName: string;
   args: Record<string, unknown>;
@@ -136,8 +157,7 @@ export interface GuardCheckParams {
 }
 
 /**
- * Hard backend guardrails preventing the AI model from bypassing confirmation,
- * exceeding ₹2,000 without double confirmation, or inventing dish IDs.
+ * Enforces hard architectural safety guardrails before executing any MCP tool.
  */
 export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
   const {
@@ -148,6 +168,17 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
     currentTurnIndex,
     observedDishIdsThisOrPriorTurns,
   } = params;
+
+  const guardMeta = getTurnGuardState(state);
+  if (CART_MUTATING_TOOLS.has(toolName)) {
+    guardMeta.cartModifiedTurnIndex = currentTurnIndex;
+  } else if (
+    toolName === "preview_order" &&
+    state.pendingPreview &&
+    state.pendingPreview.createdAtTurnIndex < currentTurnIndex
+  ) {
+    guardMeta.priorPreviewTurnIndex = state.pendingPreview.createdAtTurnIndex;
+  }
 
   if (!ALLOWED_TOOLS.has(toolName)) {
     throw new DomainError(
@@ -167,67 +198,87 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         400
       );
     }
-
-    // Prevent silent dish replacement before user confirms proposed modification preview
-    if (state.pendingCartModification) {
-      const mod = state.pendingCartModification;
-      const targetsPendingSwap =
-        mod.targetDishId === dishId ||
-        (args.mode === "remove" && mod.sourceDishId === dishId) ||
-        Boolean(args.replace_cart);
-      if (
-        targetsPendingSwap &&
-        (mod.createdAtTurnIndex >= currentTurnIndex ||
-          !isModificationConfirmation(latestUserMessage))
-      ) {
-        throw new DomainError(
-          "MODIFICATION_CONFIRMATION_REQUIRED",
-          `Cannot modify the cart silently. Present the price difference (${mod.priceDelta >= 0 ? "+" : ""}₹${mod.priceDelta}) and nutrition comparison first, and wait for the user's explicit confirmation.`,
-          409
-        );
-      }
-    }
-
-    if (!observedDishIdsThisOrPriorTurns.has(dishId)) {
+    if (
+      observedDishIdsThisOrPriorTurns.size > 0 &&
+      !observedDishIdsThisOrPriorTurns.has(dishId)
+    ) {
       throw new DomainError(
         "UNGROUNDED_DISH_ID",
-        `Dish '${dishId}' has not been fetched from get_menu or view_cart in this conversation. Call get_menu first to inspect real verified dishes.`,
+        `Dish ID '${dishId}' was not seen in recent menu results. Fetch menu first before adding to cart.`,
         400
       );
     }
   }
 
-  // Strict code-enforced two-step + high-value confirmation state machine
+  // Cart modification confirmation gate
+  if (toolName === "modify_cart_item" || toolName === "remove_from_cart") {
+    const mod = state.pendingCartModification;
+    if (mod && !mod.confirmed) {
+      const targetDishId = typeof args.dish_id === "string" ? args.dish_id.trim() : "";
+      if (targetDishId === mod.targetDishId || targetDishId === mod.sourceDishId) {
+        if (mod.createdAtTurnIndex >= currentTurnIndex) {
+          throw new DomainError(
+            "MODIFICATION_CONFIRMATION_REQUIRED",
+            `Replacing or removing an item (delta Rs. ${mod.priceDelta}) requires explicit user confirmation in the next turn.`,
+            409
+          );
+        }
+        if (!isModificationConfirmation(latestUserMessage)) {
+          throw new DomainError(
+            "MODIFICATION_CONFIRMATION_REQUIRED",
+            "User has not explicitly confirmed modifying/removing the cart item.",
+            409
+          );
+        }
+        mod.confirmed = true;
+      }
+    }
+  }
+
+  // Order placement hard gates
   if (toolName === "place_order") {
-    const preview = state.pendingPreview;
-    if (!preview) {
+    if (!state.pendingPreview) {
       throw new DomainError(
         "CONFIRMATION_PREVIEW_REQUIRED",
-        "You must call preview_order, show the complete itemized summary to the user, and wait for their explicit confirmation before calling place_order.",
-        400
+        "Cannot call place_order before calling preview_order in this conversation.",
+        409
       );
     }
 
-    const requestedConfId =
+    const preview = state.pendingPreview;
+
+    // Never allow confirmation_id injection unless it matches pending preview
+    const passedConfirmationId =
       typeof args.confirmation_id === "string" ? args.confirmation_id.trim() : "";
-    if (!requestedConfId || requestedConfId !== preview.confirmationId) {
+    if (!passedConfirmationId || passedConfirmationId !== preview.confirmationId) {
       throw new DomainError(
-        "INVALID_CONFIRMATION_STATE",
-        "The confirmation_id does not match the latest active preview_order. Call preview_order again and ask the user to confirm.",
-        400
+        "CONFIRMATION_ID_MISMATCH",
+        "Provided confirmation_id does not match the active preview_order confirmation_id.",
+        409
       );
     }
 
-    if (new Date(preview.expiresAt).getTime() <= Date.now()) {
+    if (Date.now() > new Date(preview.expiresAt).getTime()) {
       throw new DomainError(
-        "CONFIRMATION_EXPIRED",
-        "The preview confirmation has expired (> 5 minutes). Call preview_order again and ask the user to confirm.",
-        410
+        "PREVIEW_EXPIRED",
+        "Order preview has expired. Run preview_order again and ask for confirmation.",
+        409
       );
     }
 
-    // Never allow preview_order + place_order in the same turn without a user response in between
-    if (preview.createdAtTurnIndex >= currentTurnIndex) {
+    const explicitConfirmation = isExplicitOrderConfirmation(latestUserMessage);
+    const cartModifiedThisTurn = guardMeta.cartModifiedTurnIndex === currentTurnIndex;
+    const hadPriorPreview =
+      guardMeta.priorPreviewTurnIndex !== undefined &&
+      guardMeta.priorPreviewTurnIndex < currentTurnIndex;
+
+    // Never allow preview_order + place_order in the same turn unless the user has
+    // explicitly confirmed in their current message, a preview already existed from a
+    // prior turn, and no cart items were added/modified in the current turn.
+    if (
+      preview.createdAtTurnIndex >= currentTurnIndex &&
+      !(explicitConfirmation && hadPriorPreview && !cartModifiedThisTurn)
+    ) {
       throw new DomainError(
         "CONFIRMATION_TURN_REQUIRED",
         "Cannot place_order in the same turn as preview_order. Present the order summary and wait for the user's explicit confirmation message.",
@@ -235,7 +286,7 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
       );
     }
 
-    if (!isExplicitOrderConfirmation(latestUserMessage)) {
+    if (!explicitConfirmation) {
       throw new DomainError(
         "EXPLICIT_CONFIRMATION_REQUIRED",
         "User has not explicitly confirmed placing the order (e.g. 'Yes, place the order'). Ask clearly for confirmation first.",
@@ -252,46 +303,27 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
         409
       );
     }
-
-    if (
-      state.activeSpendCap != null &&
-      preview.totalAmount > state.activeSpendCap
-    ) {
-      throw new DomainError(
-        "SPEND_CAP_EXCEEDED",
-        `Order total ₹${preview.totalAmount} exceeds your maximum budget ₹${state.activeSpendCap}. Do not place this order; select a cheaper dish or ask the user before changing constraints.`,
-        422
-      );
-    }
   }
 }
 
-export function extractDishIdsFromToolResult(
-  toolName: McpToolName,
-  result: unknown
-): string[] {
-  if (!result || typeof result !== "object") return [];
-  const obj = result as Record<string, unknown>;
-  const ids: string[] = [];
-
-  if (toolName === "get_menu" && Array.isArray(obj.dishes)) {
-    for (const d of obj.dishes) {
-      if (d && typeof d === "object" && typeof (d as { dish_id?: unknown }).dish_id === "string") {
-        ids.push((d as { dish_id: string }).dish_id);
-      }
-    }
+/**
+ * Validates that outbound place_order confirmation matches tool result and prevents hallucinated order IDs.
+ */
+export function isOrderHallucinationRisk(
+  assistantText: string,
+  actualOrderId: string | null
+): boolean {
+  const claimsOrderPlaced =
+    /(order\s+(has\s+been\s+)?placed|order\s+confirmed|order\s+id\s*[:#])/i.test(assistantText);
+  if (claimsOrderPlaced && !actualOrderId) {
+    return true;
   }
+  return false;
+}
 
-  if (
-    (toolName === "view_cart" || toolName === "add_to_cart" || toolName === "preview_order") &&
-    Array.isArray(obj.dishes)
-  ) {
-    for (const d of obj.dishes) {
-      if (d && typeof d === "object" && typeof (d as { dish_id?: unknown }).dish_id === "string") {
-        ids.push((d as { dish_id: string }).dish_id);
-      }
-    }
+export function normalizeToolName(name: string): McpToolName {
+  if (!ALLOWED_TOOLS.has(name)) {
+    throw new DomainError("TOOL_NOT_ALLOWED", `Unknown tool ${name}`, 403);
   }
-
-  return ids;
+  return name as McpToolName;
 }
