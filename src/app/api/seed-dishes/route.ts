@@ -25,14 +25,14 @@ const CATALOG = [
 export async function GET() {
   try {
     const restaurants = await prisma.restaurant.findMany({
-      select: { id: true, city: true, name: true },
-      orderBy: { id: "asc" },
+      select: { id: true, city: true, name: true, isOpen: true },
+      orderBy: [{ isOpen: "desc" }, { id: "asc" }],
     });
 
-    const byCity = new Map<string, { id: string; name: string }[]>();
+    const byCity = new Map<string, { id: string; name: string; isOpen: boolean }[]>();
     for (const r of restaurants) {
       const list = byCity.get(r.city) ?? [];
-      list.push({ id: r.id, name: r.name });
+      list.push(r);
       byCity.set(r.city, list);
     }
 
@@ -40,17 +40,10 @@ export async function GET() {
     const citiesSeeded: string[] = [];
 
     for (const [city, cityRestaurants] of byCity.entries()) {
-      const target = cityRestaurants[0];
+      const target = cityRestaurants.find((r) => r.isOpen) ?? cityRestaurants[0];
       if (!target) continue;
 
-      const existing = await prisma.dish.findMany({
-        where: { restaurant: { city } },
-        select: { name: true },
-      });
-      const existingNames = new Set(existing.map((d) => d.name.toLowerCase()));
-
       for (const item of CATALOG) {
-        if (existingNames.has(item.name.toLowerCase())) continue;
         const dishId = `DEXP_${target.id}_${item.key}`;
         await prisma.dish.upsert({
           where: { id: dishId },
@@ -82,13 +75,13 @@ export async function GET() {
         });
         created++;
       }
-      citiesSeeded.push(city);
+      citiesSeeded.push(`${city} (${target.name})`);
     }
 
     return NextResponse.json({
       ok: true,
       citiesSeeded,
-      dishesAdded: created,
+      dishesUpserted: created,
     });
   } catch (err) {
     return NextResponse.json(
