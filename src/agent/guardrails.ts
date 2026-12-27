@@ -219,13 +219,10 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
       }
     }
 
-    if (
-      observedDishIdsThisOrPriorTurns.size > 0 &&
-      !observedDishIdsThisOrPriorTurns.has(dishId)
-    ) {
+    if (!observedDishIdsThisOrPriorTurns.has(dishId)) {
       throw new DomainError(
         "UNGROUNDED_DISH_ID",
-        `Dish ID '${dishId}' was not seen in recent menu results. Fetch menu first before adding to cart.`,
+        `Dish '${dishId}' has not been fetched from get_menu or view_cart in this conversation. Call get_menu first to inspect real verified dishes.`,
         400
       );
     }
