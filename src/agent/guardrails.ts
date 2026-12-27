@@ -191,7 +191,7 @@ export function enforceAgentToolGuardrails(params: GuardCheckParams): void {
   // Prevent model from inventing dish IDs without grounded lookup or cart context
   if (toolName === "add_to_cart") {
     const dishId = typeof args.dish_id === "string" ? args.dish_id.trim() : "";
-    if (!/^D\d{4,}$/.test(dishId)) {
+    if (!/^(?:D\d{4,}|dish_[a-z]{3}_\d{3,})$/.test(dishId)) {
       throw new DomainError(
         "INVALID_DISH_ID",
         `Dish ID '${dishId}' is not a valid official dish identifier.`,
