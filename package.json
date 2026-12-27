@@ -17,6 +17,7 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:all-cities": "tsx scripts/seed-all-cities.ts",
     "db:verify": "tsx prisma/verify.ts",
     "nutrition:enrich": "tsx scripts/enrich-nutrition.ts",
     "eval": "tsx evals/run-evals.ts",

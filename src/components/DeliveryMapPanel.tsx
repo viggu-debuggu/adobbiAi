@@ -5,9 +5,18 @@ import type { UiOrder } from "@/lib/frontend-api";
 
 interface DeliveryMapPanelProps {
   order: UiOrder;
+  remainingSeconds?: number | null;
 }
 
-export function DeliveryMapPanel({ order }: DeliveryMapPanelProps) {
+function formatCountdown(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function DeliveryMapPanel({
+  order,
+  remainingSeconds,
+}: DeliveryMapPanelProps) {
   const [showOsmEmbed, setShowOsmEmbed] = useState(false);
 
   const hasRestaurantCoords =
@@ -73,6 +82,9 @@ export function DeliveryMapPanel({ order }: DeliveryMapPanelProps) {
           </div>
           <div className="text-[11px] text-slate-500 tabular-nums">
             ETA: ~{order.etaMinutes} min (prep + travel)
+            {remainingSeconds != null && remainingSeconds > 0
+              ? ` · ${formatCountdown(remainingSeconds)} remaining`
+              : ""}
             {distanceKm != null ? ` · ~${distanceKm} km distance` : ""}
           </div>
         </div>

@@ -7,6 +7,7 @@ import {
   RestaurantRecordSchema,
 } from "@twiggy/shared";
 import { DISH_FALLBACK_IMAGE_URL, resolveDishImageUrl } from "@/lib/dish-images";
+import { loadCanonicalBaseDishTemplates } from "@/lib/city-dish-coverage";
 
 const dataDir = path.resolve(process.cwd(), "data");
 
@@ -84,5 +85,36 @@ describe("Official Twiggy Genie dataset invariants & Zod validation", () => {
     expect(exactCount).toBe(2869);
     expect(fallbackCount).toBe(131);
     expect(exactCount + fallbackCount).toBe(3000);
+  });
+
+  it("includes documented USDA/ICMR nutrition profiles for all 3000 dishes and all 46 canonical city templates", () => {
+    const dishes = rawDishes.map((d) => DishRecordSchema.parse(d));
+    const nutritionMap = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "dish-nutrition.json"), "utf-8")
+    ) as Record<
+      string,
+      {
+        available: boolean;
+        verificationStatus: string;
+        caloriesKcal: number | null;
+        proteinGrams: number | null;
+        servingSize: number | null;
+        dataSource: string;
+        sourceReference: string;
+      }
+    >;
+
+    for (const d of dishes) {
+      const entry = nutritionMap[d.id];
+      expect(entry).toBeTruthy();
+      expect(entry.verificationStatus).toBe("ESTIMATED");
+      expect(entry.caloriesKcal).toBeGreaterThan(0);
+      expect(entry.proteinGrams).toBeGreaterThan(0);
+      expect(entry.servingSize).toBeGreaterThan(0);
+      expect(entry.dataSource.length).toBeGreaterThan(5);
+    }
+
+    const templates = loadCanonicalBaseDishTemplates();
+    expect(templates).toHaveLength(46);
   });
 });

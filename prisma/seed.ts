@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { PrismaClient, VegType } from "@prisma/client";
+import { NutritionStatus, Prisma, PrismaClient, VegType } from "@prisma/client";
 import { resolveDishImageUrl } from "../src/lib/dish-images";
+import type { RecipeNutritionEstimate } from "../src/lib/nutrition-providers/indian-recipe-estimator";
 import {
   ALLERGEN_CATEGORIES,
   DishRecord,
@@ -319,8 +320,65 @@ export async function runDatasetImport(): Promise<{
     );
   }
 
-  // Note: Dish nutrition is NOT mocked here. Run `npm run nutrition:enrich` for
-  // USDA FoodData Central / documented recipe-based nutrition enrichment.
+  // Seed documented USDA SR Legacy / ICMR-NIN nutrition estimates for all dishes
+  // without overwriting any administrator-verified nutrition rows.
+  const nutritionPath = path.resolve(dataDir, "dish-nutrition.json");
+  if (fs.existsSync(nutritionPath)) {
+    const precomputed = JSON.parse(
+      fs.readFileSync(nutritionPath, "utf-8")
+    ) as Record<string, RecipeNutritionEstimate>;
+    const existingVerified = new Set(
+      (
+        await prisma.dishNutrition.findMany({
+          where: { verificationStatus: "VERIFIED" },
+          select: { dishId: true },
+        })
+      ).map((r) => r.dishId)
+    );
+    const toDec = (v: number | null | undefined) =>
+      v === null || v === undefined ? null : new Prisma.Decimal(v.toFixed(2));
+    const nutrEntries = Object.entries(precomputed).filter(
+      ([dishId]) => !existingVerified.has(dishId)
+    );
+    for (let i = 0; i < nutrEntries.length; i += batchSize) {
+      const batch = nutrEntries.slice(i, i + batchSize);
+      await prisma.$transaction(
+        batch.map(([dishId, estimate]) => {
+          const payload = {
+            servingSize: toDec(estimate.servingSize),
+            servingUnit: estimate.servingUnit,
+            servingLabel: estimate.servingLabel,
+            caloriesKcal: toDec(estimate.caloriesKcal),
+            proteinGrams: toDec(estimate.proteinGrams),
+            carbohydrateGrams: toDec(estimate.carbohydrateGrams),
+            fatGrams: toDec(estimate.fatGrams),
+            saturatedFatGrams: toDec(estimate.saturatedFatGrams),
+            fiberGrams: toDec(estimate.fiberGrams),
+            sugarGrams: toDec(estimate.sugarGrams),
+            sodiumMg: toDec(estimate.sodiumMg),
+            ingredients: estimate.ingredients,
+            isVerified: false,
+            verificationStatus:
+              estimate.verificationStatus === "ESTIMATED"
+                ? NutritionStatus.ESTIMATED
+                : NutritionStatus.UNAVAILABLE,
+            dataSource: estimate.dataSource,
+            sourceReference: estimate.sourceReference,
+            estimationMethod: estimate.estimationMethod,
+            confidenceLevel: estimate.confidenceLevel,
+            confidenceScore: toDec(estimate.confidenceScore),
+            requiresManualReview: estimate.requiresManualReview,
+            mealTypes: estimate.mealTypes,
+          };
+          return prisma.dishNutrition.upsert({
+            where: { dishId },
+            update: payload,
+            create: { dishId, ...payload },
+          });
+        })
+      );
+    }
+  }
 
   const [restaurantCount, dishCount] = await Promise.all([
     prisma.restaurant.count(),

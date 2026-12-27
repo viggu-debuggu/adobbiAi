@@ -12,6 +12,7 @@ import { DishNutritionDetails } from "@/components/NutritionDashboard";
 import { NutritionModal } from "@/components/NutritionModal";
 import { OrderTrackerModal } from "@/components/OrderTrackerModal";
 import { SplitBillModal } from "@/components/SplitBillModal";
+import { TasteProfileModal } from "@/components/TasteProfileModal";
 import { DishThumbnail } from "@/components/DishThumbnail";
 import { ToolActivityTimeline } from "@/components/ToolActivityTimeline";
 
@@ -2437,5 +2438,180 @@ describe("Phase 5 Genie AI Web Application UI Suite", () => {
     await waitFor(() => {
       expect(dishReviewsPosted).toHaveLength(1);
     });
+  });
+
+  it("updates TasteProfileModal Like, Dislike, and Undo states visibly with active notices", async () => {
+    const feedbackCalls: Array<{ dishId: string; action: string }> = [];
+    const baseRec = {
+      dishId: "D0001",
+      dishName: "Paneer Biryani",
+      restaurantId: "R001",
+      restaurantName: "Spice Garden",
+      cuisine: "North Indian",
+      price: 249,
+      spiceLevel: 3,
+      vegType: "veg",
+      jainFriendly: false,
+      imageUrl: "/images/dishes/fallback.jpg",
+      matchReason: "Top-rated safe North Indian match in Bengaluru",
+    };
+
+    const buildProfile = (state: "NONE" | "LIKED" | "DISLIKED") => ({
+      userId: "u1",
+      hasLearnedData: state !== "NONE",
+      analyzedOrdersSinceReset: 0,
+      tasteResetAt: null,
+      preferredCuisines: [],
+      preferredSpiceLevel: null,
+      favoriteCategories: [],
+      frequentRestaurants: [],
+      likedDishes:
+        state === "LIKED"
+          ? [
+              {
+                ...baseRec,
+                sentiment: "LIKE",
+                isFavorite: false,
+                available: true,
+              },
+            ]
+          : [],
+      dislikedDishes:
+        state === "DISLIKED"
+          ? [
+              {
+                ...baseRec,
+                sentiment: "DISLIKE",
+                isFavorite: false,
+                available: true,
+              },
+            ]
+          : [],
+      favoriteDishes: [],
+      personalizedSummary: "Taste profile summary",
+      recommendations: state === "DISLIKED" ? [] : [baseRec],
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === "/api/taste-profile" && method === "GET") {
+          return jsonRes({ ok: true, data: { tasteProfile: buildProfile("NONE") } });
+        }
+        if (url === "/api/taste-profile/feedback" && method === "POST") {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+            dishId: string;
+            action: string;
+          };
+          feedbackCalls.push(parsed);
+          const nextState =
+            parsed.action === "LIKE"
+              ? "LIKED"
+              : parsed.action === "DISLIKE"
+                ? "DISLIKED"
+                : "NONE";
+          return jsonRes({ ok: true, data: { tasteProfile: buildProfile(nextState) } });
+        }
+        return jsonRes({ ok: true, data: {} });
+      })
+    );
+
+    render(<TasteProfileModal onClose={() => {}} onAddedToCart={() => {}} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Like" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Like" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Liked" })).toBeTruthy();
+      expect(screen.getByText(/Liked Paneer Biryani/i)).toBeTruthy();
+      expect(screen.getByText("Liked Dishes (1)")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dislike" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Disliked Paneer Biryani/i)).toBeTruthy();
+      expect(screen.getByText("Disliked Dishes (1)")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(feedbackCalls.map((c) => c.action)).toEqual([
+        "LIKE",
+        "DISLIKE",
+        "CLEAR_SENTIMENT",
+      ]);
+      expect(screen.getByRole("button", { name: "Like" })).toBeTruthy();
+    });
+  });
+
+  it("renders every-second live countdown and elapsed telemetry in OrderTrackerModal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const now = new Date("2026-12-27T10:00:00.000Z");
+    vi.setSystemTime(now);
+
+    const activeOrder = {
+      id: "ord_live_1",
+      orderNumber: "TWG-LIVE001",
+      status: "OUT_FOR_DELIVERY",
+      subtotal: 249,
+      taxes: 12,
+      deliveryFee: 40,
+      total: 301,
+      etaMinutes: 20,
+      deliveryAddress: "12 MG Road, Bengaluru",
+      cancelledAt: null,
+      createdAt: "2026-12-27T09:59:50.000Z",
+      restaurant: {
+        id: "R001",
+        name: "Spice Garden",
+        city: "Bengaluru",
+        cuisine: "North Indian",
+        lat: 12.9716,
+        lng: 77.5946,
+      },
+      deliveryCoordinates: {
+        lat: 12.98,
+        lng: 77.6,
+        distanceKm: 1.4,
+        usedFallback: false,
+      },
+      items: [],
+      statusHistory: [
+        {
+          id: "sh1",
+          status: "PLACED",
+          note: "Order placed",
+          changedBy: "customer",
+          createdAt: "2026-12-27T09:59:50.000Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonRes({ ok: true, data: { order: activeOrder } }))
+    );
+
+    render(
+      <OrderTrackerModal
+        order={activeOrder}
+        onClose={() => {}}
+        onOrderUpdated={() => {}}
+      />
+    );
+
+    expect(screen.getByLabelText("Live second-by-second delivery telemetry")).toBeTruthy();
+    expect(screen.getByText("00:10")).toBeTruthy();
+    expect(screen.getByText("19:50 left")).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByText("00:11")).toBeTruthy();
+    expect(screen.getByText("19:49 left")).toBeTruthy();
+
+    vi.useRealTimers();
   });
 });

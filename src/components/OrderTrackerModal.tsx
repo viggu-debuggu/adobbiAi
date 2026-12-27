@@ -41,6 +41,13 @@ interface OrderTrackerModalProps {
   }) => void;
 }
 
+function formatMmSs(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 export function OrderTrackerModal({
   order: initialOrder,
   onClose,
@@ -48,6 +55,10 @@ export function OrderTrackerModal({
   onOrderFeedback,
 }: OrderTrackerModalProps) {
   const [order, setOrder] = useState<UiOrder>(initialOrder);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number>(() => Date.now());
+  const [nextSimAtMs, setNextSimAtMs] = useState<number>(() => Date.now() + 20_000);
+  const [simAutoDisabled, setSimAutoDisabled] = useState(false);
   const [busyAction, setBusyAction] = useState<"cancel" | "simulate" | null>(
     null
   );
@@ -73,6 +84,7 @@ export function OrderTrackerModal({
     try {
       const fresh = await fetchOrderDetail(order.id);
       setOrder(fresh);
+      setLastSyncedAtMs(Date.now());
       onOrderUpdated(fresh);
     } catch {
       // Preserve last verified snapshot on transient error
@@ -130,29 +142,51 @@ export function OrderTrackerModal({
     }
   }, [order.status, loadReviews]);
 
+  // Live 1-second ticker for real-time countdown, elapsed timer, and sync age
+  useEffect(() => {
+    if (isTerminal) return;
+    const secondTick = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(secondTick);
+  }, [isTerminal]);
+
+  // SSE stream + 3-second polling fallback + 20-second demo auto-advance
   useEffect(() => {
     if (isTerminal) return;
     const unsubscribe = subscribeOrderStream(order.id, (updated) => {
       setOrder(updated);
+      setLastSyncedAtMs(Date.now());
       onOrderUpdated(updated);
     });
-    const timer = window.setInterval(async () => {
-      try {
-        const updated = await simulateOrderStep(initialOrder.id);
-        setOrder(updated);
-        onOrderUpdated(updated);
-        if (updated.status === "DELIVERED" || updated.status === "CANCELLED") {
-          window.clearInterval(timer);
-        }
-      } catch {
-        void refreshOrder();
-      }
-    }, 20_000);
+    const pollTimer = window.setInterval(() => {
+      void refreshOrder();
+    }, 3_000);
+
+    const simTimer = simAutoDisabled
+      ? null
+      : window.setInterval(async () => {
+          try {
+            const updated = await simulateOrderStep(order.id);
+            setOrder(updated);
+            setLastSyncedAtMs(Date.now());
+            setNextSimAtMs(Date.now() + 20_000);
+            onOrderUpdated(updated);
+          } catch (err) {
+            if (err instanceof ApiClientError && err.status === 403) {
+              setSimAutoDisabled(true);
+            } else {
+              void refreshOrder();
+            }
+          }
+        }, 20_000);
+
     return () => {
       unsubscribe();
-      window.clearInterval(timer);
+      window.clearInterval(pollTimer);
+      if (simTimer !== null) window.clearInterval(simTimer);
     };
-  }, [isTerminal, onOrderUpdated, order.id, refreshOrder]);
+  }, [isTerminal, onOrderUpdated, order.id, refreshOrder, simAutoDisabled]);
 
   async function handleConfirmCancel() {
     setBusyAction("cancel");
@@ -331,6 +365,20 @@ export function OrderTrackerModal({
   const currentStepIndex = PIPELINE_STEPS.findIndex(
     (s) => s.key === normalizedStepKey
   );
+  const placedMs = order.createdAt ? new Date(order.createdAt).getTime() : nowMs;
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - placedMs) / 1000));
+  const totalEtaSeconds = Math.max(60, (order.etaMinutes || 25) * 60);
+  const remainingSeconds = isTerminal
+    ? 0
+    : Math.max(0, totalEtaSeconds - elapsedSeconds);
+  const syncedAgoSeconds = Math.max(
+    0,
+    Math.floor((nowMs - lastSyncedAtMs) / 1000)
+  );
+  const nextAutoStepSeconds = Math.max(
+    0,
+    Math.ceil((nextSimAtMs - nowMs) / 1000)
+  );
 
   return (
     <div
@@ -394,10 +442,18 @@ export function OrderTrackerModal({
 
           {/* Status Stepper */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Live Order Status
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Live Order Status
+                </span>
+                {!isTerminal && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+                    LIVE · {syncedAgoSeconds}s ago
+                  </span>
+                )}
+              </div>
               {!isTerminal && (
                 <button
                   type="button"
@@ -411,6 +467,42 @@ export function OrderTrackerModal({
                 </button>
               )}
             </div>
+
+            {!isTerminal && (
+              <div
+                aria-label="Live second-by-second delivery telemetry"
+                className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] tabular-nums"
+              >
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-slate-400">
+                    Elapsed
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {formatMmSs(elapsedSeconds)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-slate-400">
+                    ETA Countdown
+                  </span>
+                  <span className="font-mono font-semibold text-orange-700">
+                    {remainingSeconds > 0
+                      ? `${formatMmSs(remainingSeconds)} left`
+                      : "Arriving shortly"}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase tracking-wider text-slate-400">
+                    Live Sync
+                  </span>
+                  <span className="font-mono font-semibold text-slate-700">
+                    {simAutoDisabled
+                      ? `Poll ${3 - (syncedAgoSeconds % 3)}s`
+                      : `Step ~${nextAutoStepSeconds}s`}
+                  </span>
+                </div>
+              </div>
+            )}
 
             {order.status === "CANCELLED" ? (
               <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
@@ -450,7 +542,10 @@ export function OrderTrackerModal({
             )}
           </div>
 
-          <DeliveryMapPanel order={order} />
+          <DeliveryMapPanel
+            order={order}
+            remainingSeconds={isTerminal ? null : remainingSeconds}
+          />
 
           {/* Items Ordered with Product Thumbnails */}
           {order.items && order.items.length > 0 && (

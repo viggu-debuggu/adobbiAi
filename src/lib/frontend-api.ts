@@ -1434,6 +1434,15 @@ export async function fetchTasteProfile(): Promise<UiTasteProfile> {
   return data.tasteProfile;
 }
 
+export function extractDishSentimentMap(
+  profile: UiTasteProfile
+): Record<string, "LIKE" | "DISLIKE"> {
+  const map: Record<string, "LIKE" | "DISLIKE"> = {};
+  for (const d of profile.likedDishes) map[d.dishId] = "LIKE";
+  for (const d of profile.dislikedDishes) map[d.dishId] = "DISLIKE";
+  return map;
+}
+
 export async function sendDishFeedback(payload: {
   dishId: string;
   action: "LIKE" | "DISLIKE" | "CLEAR_SENTIMENT" | "FAVORITE" | "UNFAVORITE";

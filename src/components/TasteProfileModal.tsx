@@ -49,13 +49,27 @@ export function TasteProfileModal({
 
   async function handleFeedback(
     dishId: string,
-    action: "LIKE" | "DISLIKE" | "CLEAR_SENTIMENT" | "FAVORITE" | "UNFAVORITE"
+    action: "LIKE" | "DISLIKE" | "CLEAR_SENTIMENT" | "FAVORITE" | "UNFAVORITE",
+    dishName?: string
   ) {
     setBusyId(dishId);
     setError(null);
+    setNotice(null);
     try {
       const updated = await sendDishFeedback({ dishId, action });
       setProfile(updated);
+      const label = dishName ?? "Dish";
+      if (action === "LIKE") {
+        setNotice(`Liked ${label} — boosted in your recommendations.`);
+      } else if (action === "DISLIKE") {
+        setNotice(`Disliked ${label} — excluded from future recommendations.`);
+      } else if (action === "CLEAR_SENTIMENT") {
+        setNotice(`Removed like/dislike preference for ${label}.`);
+      } else if (action === "FAVORITE") {
+        setNotice(`Saved ${label} to Favorites.`);
+      } else if (action === "UNFAVORITE") {
+        setNotice(`Removed ${label} from Favorites.`);
+      }
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -70,9 +84,11 @@ export function TasteProfileModal({
   async function handleReset() {
     setBusyId("reset");
     setError(null);
+    setNotice(null);
     try {
       const updated = await resetTasteProfileApi();
       setProfile(updated);
+      setNotice("Taste profile reset.");
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -173,72 +189,198 @@ export function TasteProfileModal({
                   Matched Recommendations
                 </div>
                 <div className="space-y-2">
-                  {profile.recommendations.map((rec) => (
-                    <div
-                      key={rec.dishId}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <DishThumbnail
-                          name={rec.dishName}
-                          imageUrl={rec.imageUrl}
-                          cuisine={rec.cuisine}
-                          vegType={rec.vegType}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-slate-900">
-                            {rec.dishName} · ₹{rec.price}
+                  {profile.recommendations.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-slate-500">
+                      No matched recommendations right now. Try adjusting or clearing disliked items below.
+                    </div>
+                  ) : (
+                    profile.recommendations.map((rec) => {
+                      const isLiked = profile.likedDishes.some(
+                        (d) => d.dishId === rec.dishId
+                      );
+                      const isDisliked = profile.dislikedDishes.some(
+                        (d) => d.dishId === rec.dishId
+                      );
+                      const isFav = profile.favoriteDishes.some(
+                        (d) => d.dishId === rec.dishId
+                      );
+                      return (
+                        <div
+                          key={rec.dishId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <DishThumbnail
+                              name={rec.dishName}
+                              imageUrl={rec.imageUrl}
+                              cuisine={rec.cuisine}
+                              vegType={rec.vegType}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-slate-900">
+                                {rec.dishName} · ₹{rec.price}
+                              </div>
+                              <div className="truncate text-[11px] text-slate-500">
+                                {rec.restaurantName} · {rec.matchReason}
+                              </div>
+                            </div>
                           </div>
-                          <div className="truncate text-[11px] text-slate-500">
-                            {rec.restaurantName} · {rec.matchReason}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={isLiked}
+                              disabled={busyId === rec.dishId}
+                              onClick={() =>
+                                void handleFeedback(
+                                  rec.dishId,
+                                  isLiked ? "CLEAR_SENTIMENT" : "LIKE",
+                                  rec.dishName
+                                )
+                              }
+                              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                isLiked
+                                  ? "border-emerald-600 bg-emerald-600 text-white"
+                                  : "border-slate-200 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300"
+                              }`}
+                            >
+                              {isLiked ? "Liked" : "Like"}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={isFav}
+                              disabled={busyId === rec.dishId}
+                              onClick={() =>
+                                void handleFeedback(
+                                  rec.dishId,
+                                  isFav ? "UNFAVORITE" : "FAVORITE",
+                                  rec.dishName
+                                )
+                              }
+                              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                isFav
+                                  ? "border-amber-500 bg-amber-500 text-white"
+                                  : "border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300"
+                              }`}
+                            >
+                              {isFav ? "Favorited" : "Favorite"}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={isDisliked}
+                              disabled={busyId === rec.dishId}
+                              onClick={() =>
+                                void handleFeedback(
+                                  rec.dishId,
+                                  isDisliked ? "CLEAR_SENTIMENT" : "DISLIKE",
+                                  rec.dishName
+                                )
+                              }
+                              className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                isDisliked
+                                  ? "border-rose-600 bg-rose-600 text-white"
+                                  : "border-slate-200 text-rose-700 hover:bg-rose-50 hover:border-rose-300"
+                              }`}
+                            >
+                              {isDisliked ? "Disliked" : "Dislike"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === rec.dishId}
+                              onClick={() =>
+                                void handleAddRec(rec.dishId, rec.dishName)
+                              }
+                              className="rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-orange-700"
+                            >
+                              Add
+                            </button>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Liked Dishes */}
+              {profile.likedDishes.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
+                    Liked Dishes ({profile.likedDishes.length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {profile.likedDishes.map((liked) => (
+                      <div
+                        key={liked.dishId}
+                        className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1"
+                      >
+                        <span className="font-medium text-slate-900">
+                          {liked.dishName} ({liked.restaurantName})
+                        </span>
                         <button
                           type="button"
-                          disabled={busyId === rec.dishId}
-                          onClick={() => void handleFeedback(rec.dishId, "LIKE")}
-                          className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium hover:bg-slate-50"
-                        >
-                          Like
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === rec.dishId}
+                          disabled={busyId === liked.dishId}
                           onClick={() =>
-                            void handleFeedback(rec.dishId, "FAVORITE")
+                            void handleAddRec(liked.dishId, liked.dishName)
                           }
-                          className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium hover:bg-slate-50"
-                        >
-                          Favorite
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === rec.dishId}
-                          onClick={() =>
-                            void handleFeedback(rec.dishId, "DISLIKE")
-                          }
-                          className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
-                        >
-                          Dislike
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === rec.dishId}
-                          onClick={() =>
-                            void handleAddRec(rec.dishId, rec.dishName)
-                          }
-                          className="rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-orange-700"
+                          className="text-[11px] font-semibold text-orange-700 hover:underline"
                         >
                           Add
                         </button>
+                        <button
+                          type="button"
+                          disabled={busyId === liked.dishId}
+                          onClick={() =>
+                            void handleFeedback(
+                              liked.dishId,
+                              "CLEAR_SENTIMENT",
+                              liked.dishName
+                            )
+                          }
+                          className="text-[11px] font-semibold text-slate-600 hover:underline"
+                        >
+                          Unlike
+                        </button>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {/* Disliked Dishes */}
+              {profile.dislikedDishes.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-rose-700">
+                    Disliked Dishes ({profile.dislikedDishes.length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {profile.dislikedDishes.map((disliked) => (
+                      <div
+                        key={disliked.dishId}
+                        className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1"
+                      >
+                        <span className="font-medium text-slate-900">
+                          {disliked.dishName} ({disliked.restaurantName})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busyId === disliked.dishId}
+                          onClick={() =>
+                            void handleFeedback(
+                              disliked.dishId,
+                              "CLEAR_SENTIMENT",
+                              disliked.dishName
+                            )
+                          }
+                          className="text-[11px] font-semibold text-rose-700 hover:underline"
+                        >
+                          Undo
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Saved Favorites */}
               {profile.favoriteDishes.length > 0 && (
@@ -257,8 +399,13 @@ export function TasteProfileModal({
                         </span>
                         <button
                           type="button"
+                          disabled={busyId === fav.dishId}
                           onClick={() =>
-                            void handleFeedback(fav.dishId, "UNFAVORITE")
+                            void handleFeedback(
+                              fav.dishId,
+                              "UNFAVORITE",
+                              fav.dishName
+                            )
                           }
                           className="text-[11px] font-semibold text-rose-700 hover:underline"
                         >

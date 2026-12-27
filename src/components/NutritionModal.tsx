@@ -8,9 +8,12 @@ import {
   ApiClientError,
   confirmCartModificationApi,
   deleteManualMealLogApi,
+  extractDishSentimentMap,
   fetchNutritionDishes,
+  fetchTasteProfile,
   fetchTodayNutritionTrackerApi,
   previewCartModificationApi,
+  sendDishFeedback,
   updateDailyNutritionGoalsApi,
   type UiCart,
   type UiCartModificationPreview,
@@ -106,6 +109,10 @@ export function NutritionModal({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sentimentNotice, setSentimentNotice] = useState<string | null>(null);
+  const [sentimentMap, setSentimentMap] = useState<
+    Record<string, "LIKE" | "DISLIKE">
+  >({});
 
   // Replacement confirmation preview state (Feature 4 & 5)
   const [pendingSwap, setPendingSwap] =
@@ -234,6 +241,51 @@ export function NutritionModal({
   useEffect(() => {
     void loadDishes();
   }, [loadDishes]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchTasteProfile()
+      .then((tp) => {
+        if (!active) return;
+        setSentimentMap(extractDishSentimentMap(tp));
+      })
+      .catch(() => {
+        // Non-fatal if taste profile endpoint is unavailable in isolated unit tests
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSentiment(
+    dish: UiNutritionDish,
+    target: "LIKE" | "DISLIKE"
+  ) {
+    setBusyId(dish.dishId);
+    setError(null);
+    setSentimentNotice(null);
+    const current = sentimentMap[dish.dishId] ?? null;
+    const action = current === target ? "CLEAR_SENTIMENT" : target;
+    try {
+      const updated = await sendDishFeedback({ dishId: dish.dishId, action });
+      setSentimentMap(extractDishSentimentMap(updated));
+      setSentimentNotice(
+        action === "LIKE"
+          ? `Liked ${dish.name} — saved to your taste profile.`
+          : action === "DISLIKE"
+            ? `Disliked ${dish.name} — saved to your taste profile.`
+            : `Cleared feedback for ${dish.name}.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Could not save dish feedback."
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   useEffect(() => {
     if (activeTab === "tracker") {
@@ -1101,6 +1153,12 @@ export function NutritionModal({
                 )}
               </div>
 
+              {sentimentNotice && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  {sentimentNotice}
+                </div>
+              )}
+
               {loading ? (
                 <div className="p-6 text-center text-slate-500">
                   Loading safe dishes...
@@ -1111,7 +1169,9 @@ export function NutritionModal({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-                  {dishes.map((d) => (
+                  {dishes.map((d) => {
+                    const sentiment = sentimentMap[d.dishId] ?? null;
+                    return (
                     <div
                       key={d.dishId}
                       className="flex h-full flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm"
@@ -1139,9 +1199,39 @@ export function NutritionModal({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-                        <span className="text-[11px] text-slate-500">
-                          Spice {d.spiceLevel}/5 · {d.prepMinutes}m prep
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500">
+                            Spice {d.spiceLevel}/5 · {d.prepMinutes}m
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Like ${d.name}`}
+                            aria-pressed={sentiment === "LIKE"}
+                            disabled={busyId === d.dishId}
+                            onClick={() => void handleSentiment(d, "LIKE")}
+                            className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                              sentiment === "LIKE"
+                                ? "border-emerald-600 bg-emerald-600 text-white"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
+                            }`}
+                          >
+                            👍
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Dislike ${d.name}`}
+                            aria-pressed={sentiment === "DISLIKE"}
+                            disabled={busyId === d.dishId}
+                            onClick={() => void handleSentiment(d, "DISLIKE")}
+                            className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                              sentiment === "DISLIKE"
+                                ? "border-rose-600 bg-rose-600 text-white"
+                                : "border-slate-200 bg-white text-rose-700 hover:border-rose-300 hover:bg-rose-50"
+                            }`}
+                          >
+                            👎
+                          </button>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           {cart && cart.items.length > 0 && (
                             <button
@@ -1164,7 +1254,8 @@ export function NutritionModal({
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>

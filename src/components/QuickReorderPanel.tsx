@@ -1,9 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ApiClientError,
+  extractDishSentimentMap,
+  fetchTasteProfile,
   runSmartReorder,
+  sendDishFeedback,
   type UiCart,
   type UiReorderAlternative,
   type UiReorderOverview,
@@ -23,9 +26,59 @@ export function QuickReorderPanel({
 }: QuickReorderPanelProps) {
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sentimentNotice, setSentimentNotice] = useState<string | null>(null);
+  const [sentimentMap, setSentimentMap] = useState<
+    Record<string, "LIKE" | "DISLIKE">
+  >({});
   const [unavailableMap, setUnavailableMap] = useState<
     Record<string, { reason: string; alternatives: UiReorderAlternative[] }>
   >({});
+
+  useEffect(() => {
+    let active = true;
+    void fetchTasteProfile()
+      .then((tp) => {
+        if (!active) return;
+        setSentimentMap(extractDishSentimentMap(tp));
+      })
+      .catch(() => {
+        // Non-fatal in isolated component tests
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSentiment(
+    dishId: string,
+    dishName: string,
+    target: "LIKE" | "DISLIKE"
+  ) {
+    setBusyDishId(dishId);
+    setError(null);
+    setSentimentNotice(null);
+    const current = sentimentMap[dishId] ?? null;
+    const action = current === target ? "CLEAR_SENTIMENT" : target;
+    try {
+      const updated = await sendDishFeedback({ dishId, action });
+      setSentimentMap(extractDishSentimentMap(updated));
+      setSentimentNotice(
+        action === "LIKE"
+          ? `Liked ${dishName}.`
+          : action === "DISLIKE"
+            ? `Disliked ${dishName}.`
+            : `Removed feedback for ${dishName}.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Could not save dish feedback."
+      );
+    } finally {
+      setBusyDishId(null);
+    }
+  }
 
   async function handleReorderDish(dishId: string, replaceCart = false) {
     setBusyDishId(dishId);
@@ -76,6 +129,12 @@ export function QuickReorderPanel({
           </span>
         )}
       </div>
+
+      {sentimentNotice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-800">
+          {sentimentNotice}
+        </div>
+      )}
 
       {error && (
         <div
@@ -142,15 +201,53 @@ export function QuickReorderPanel({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
-                  <div className="tabular-nums">
+                  <div className="flex items-center gap-2 tabular-nums">
                     <span className="font-semibold text-slate-900">
                       ₹{item.currentPrice}
                     </span>
                     {item.priceChanged && (
-                      <span className="ml-1.5 text-[10px] text-amber-700">
+                      <span className="text-[10px] text-amber-700">
                         (was ₹{item.lastPricePaid})
                       </span>
                     )}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`Like ${item.dishName}`}
+                        aria-pressed={sentimentMap[item.dishId] === "LIKE"}
+                        disabled={busyDishId === item.dishId}
+                        onClick={() =>
+                          void handleSentiment(item.dishId, item.dishName, "LIKE")
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          sentimentMap[item.dishId] === "LIKE"
+                            ? "border-emerald-600 bg-emerald-600 text-white"
+                            : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-emerald-50"
+                        }`}
+                      >
+                        👍
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Dislike ${item.dishName}`}
+                        aria-pressed={sentimentMap[item.dishId] === "DISLIKE"}
+                        disabled={busyDishId === item.dishId}
+                        onClick={() =>
+                          void handleSentiment(
+                            item.dishId,
+                            item.dishName,
+                            "DISLIKE"
+                          )
+                        }
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          sentimentMap[item.dishId] === "DISLIKE"
+                            ? "border-rose-600 bg-rose-600 text-white"
+                            : "border-slate-200 bg-white text-rose-700 hover:border-rose-300 hover:bg-rose-50"
+                        }`}
+                      >
+                        👎
+                      </button>
+                    </div>
                   </div>
 
                   {item.availableToOrder ? (
