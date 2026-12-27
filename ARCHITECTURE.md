@@ -117,7 +117,17 @@ Inspected files from the official Twiggy Genie hackathon dataset (v1):
 - **Strict user isolation**: `Cart`, `Order`, `OrderConfirmationToken`, and `Conversation` all carry a mandatory `userId` foreign key.
 - **Enumerated safety fields**: `VegType` (`veg`, `egg`, `nonveg`), `DietPreference` (`veg`, `jain`, `nonveg`), and normalized `allergens String[]`.
 
-### 2.2 Proposed Prisma Schema
+### 2.2 Implemented Prisma Data Model (`prisma/schema.prisma`)
+
+The production schema in [prisma/schema.prisma](prisma/schema.prisma) defines **25 models** and **9 enums** (`VegType`, `DietPreference`, `OrderStatus`, `MessageRole`, `FeedbackSentiment`, `SplitMode`, `GroupOrderStatus`, `GroupPaymentStatus`, `NutritionStatus`):
+
+- **Identity & Preferences**: `User`, `UserProfile`, `UserPreference` (diet, allergens, spice limit, budget limit, `tasteResetAt`, daily nutrition goals, timezone), `Address`.
+- **Catalog & Nutrition**: `Restaurant` (`R001`–`R120`), `Dish` (`D0001`–`D3000` + optional `D5001+` city coverage), `DishNutrition` (`DECIMAL(10,2)` macros/micros, `VERIFIED`/`ESTIMATED`/`UNAVAILABLE` provenance), `DishFeedback` (`LIKE`/`DISLIKE`/`isFavorite`).
+- **Carts & Transactional Ordering**: `Cart`, `CartItem`, `OrderConfirmation` (SHA-256 `confirmationId`, `cartSnapshotHash`, 5-minute TTL, `requiresDoubleCheck`), `Order` (non-sequential `TWG-...` `orderNumber`, frozen `totalPaise`/`discountPaise`), `OrderItem` (immutable price/nutrition snapshots), `OrderStatusHistory` (`PLACED`, `CONFIRMED`, `ACCEPTED`, `PREPARING`, `READY_FOR_PICKUP`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`).
+- **Group Ordering, Tracking, Reviews & Daily Logs**: `GroupOrder` (`inviteCode`, `splitMode`, clamped `discountPaise`, atomic `finalizedOrderId`), `GroupParticipant` (independent per-participant `dietPreference`), `GroupOrderItem`, `GroupPayment`, `Notification` (per-user deduplicated `eventKey`), `DishReview`, `RestaurantReview`, `DailyMealLog`.
+- **AI & MCP Persistence**: `Conversation`, `Message` (`toolCallsJson`, `stateJson`), `McpSession` (cross-instance Streamable HTTP session state without storing JWTs).
+
+*Initial Phase-0 core model reference (retained for dataset schema context; see [prisma/schema.prisma](prisma/schema.prisma) for exact full DDL):*
 
 ```prisma
 generator client {
@@ -711,3 +721,16 @@ sequenceDiagram
 - **Stateless Horizontal Next.js Workers + Managed PostgreSQL 16**: Every Next.js container or serverless worker connects to PostgreSQL via `DATABASE_URL`. `/mcp` persists Streamable HTTP session state inside `mcp_sessions` (`src/mcp/session-store.ts`), enabling cold worker rehydration across instances without storing JWTs in the database.
 - **Containerization ([Dockerfile](Dockerfile) & [docker-compose.yml](docker-compose.yml))**: Multi-stage Node 22 build running `npx prisma generate && npm run build` and `npm run start` as non-root user `nextjs`, paired with PostgreSQL 16 health checks.
 - **Agent Decision Policy (`WHEN TO ASK / ACT / CONFIRM`)**: Implemented via `src/agent/intent-parser.ts`, `src/agent/system-prompt.ts`, and `src/agent/guardrails.ts` — asking 1 clarification when essential details are missing, executing tools autonomously when unambiguous and safe, and pausing for explicit confirmation (plus a second turn above `₹2,000` and confirmation on cart swaps) before mutating or placing orders.
+
+---
+
+## 12. Key Architectural Trade-Offs
+
+| Decision | Chosen Approach | Alternative Considered | Rationale & Trade-Off |
+| --- | --- | --- | --- |
+| **Deployment Topology** | **Modular Monolith** in Next.js (`@twiggy/mcp` & `@twiggy/shared` transpiled into one Vercel deployment via `/mcp` and `/api/*`) | Separate Node microservice for `/mcp` with multi-service `vercel.json` | Eliminates internal service hop latency, keeps a single deployment & shared Prisma transaction boundary, and avoids Hobby-plan multi-service routing complexity. Trade-off: tight deploy coupling between UI and MCP route, mitigated via cleanly separated `packages/` boundaries. |
+| **MCP Session Storage** | **PostgreSQL `mcp_sessions`** with bounded warm in-memory transport cache (`src/mcp/session-store.ts`) | Process-local `globalThis` `Map` or adding Redis | Survives Vercel serverless cold starts and cross-instance routing without adding extra Redis infrastructure. Trade-off: ~2–5 ms PostgreSQL verification overhead on cold rehydration vs in-memory lookup. |
+| **Live Order Updates** | **Serverless SSE (`/api/orders/:id/stream`) + 3s HTTP polling + 1s client countdown** | Persistent WebSocket server | Compatible with standard Next.js serverless hosting (`maxDuration = 60`) with zero external WebSocket broker. Trade-off: SSE reconnects after function timeout, handled seamlessly by client polling fallback. |
+| **Safety & Budget Enforcement** | **Backend TypeScript + PostgreSQL transaction invariants** backed by `guardrails.ts` | LLM system-prompt rules alone | Prompt-only guards can be bypassed by prompt injections (`R007`, `R041`, etc.) or model arithmetic errors; enforcing diet, allergens, `isOpen`, snapshot hashes, and inclusive spend caps in backend code guarantees correctness even against adversarial prompts. |
+| **Nutrition Coverage** | **Precomputed documented USDA SR Legacy / ICMR-NIN recipe estimates (`ESTIMATED`)** in `data/dish-nutrition.json` + automatic sparse DB backfill | Leaving all 3,000 dishes `UNAVAILABLE` unless external API keys are run manually, or fabricating numbers | Gives `100%` dish nutrition coverage on first Vercel load while preserving strict scientific honesty (`ESTIMATED` vs `VERIFIED`, never overwriting verified records, preserving `UNAVAILABLE` when intentionally unlinked). |
+| **Group Bill Splitting** | **Integer-paise Hamilton largest-remainder allocation** | Floating-point INR division | Guarantees `sum(participantShares) === finalTotalPaise` with zero rounding drift across preview, placed order, split UI, and PDF receipts. |

@@ -13,6 +13,27 @@
 
 Twiggy Genie is a full-stack AI food ordering platform where users discover meals, manage carts, preview totals, confirm orders, and track or cancel deliveries through a Gemini-powered chat assistant (`Genie`) and an authenticated Model Context Protocol (`/mcp`) server. Every dietary rule, allergen restriction, restaurant opening check, price calculation, and order confirmation invariant is enforced in shared backend TypeScript/PostgreSQL code—never left solely to LLM prompts.
 
+- **Live Deployment (Incognito-Ready):** `https://adobbi-ai.vercel.app`
+- **Public MCP Endpoint:** `https://adobbi-ai.vercel.app/mcp` *(requires `Authorization: Bearer <TOKEN>`)*
+
+---
+
+## Feature Status
+
+| Area | Status | Details & Verification |
+| --- | --- | --- |
+| **Auth, Profiles & Isolation** | **Implemented & Verified** | Signup/login (`bcryptjs`), `HS256` JWT cookies/Bearer tokens, `POST /api/eval/token` (no secret header), strict per-user IDOR guards |
+| **Dataset & Multi-City Dishes** | **Implemented & Verified** | `120` official restaurants (`R001`–`R120`), `3,000` official dishes (`D0001`–`D3000`) + `/api/seed-dishes` all-city expansion (`46` base varieties across 6 cities) |
+| **Exact 8 MCP Tools (`/mcp`)** | **Implemented & Verified** | `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order` via `@modelcontextprotocol/sdk` + PostgreSQL `mcp_sessions` |
+| **Dietary, Allergen & Budget Guardrails** | **Implemented & Verified** | Enforces `veg`, `jain`, `eggetarian`, `nonveg`, all `7` allergens (fails closed if unverified), inclusive spend caps (`tax + delivery`), prompt-injection sanitization |
+| **Order Confirmation & Checkout** | **Implemented & Verified** | CSPRNG `confirmation_id` (SHA-256 stored, 5-min TTL, snapshot-bound, atomic consume) + double confirmation above `₹2,000` |
+| **Live Tracking, Cancel & PDF Receipts** | **Implemented & Verified** | 1-second live telemetry countdown UI + SSE/polling sync, admin-gated `/status`, eligible cancel (`PLACED`/`CONFIRMED`/`ACCEPTED`), delivered ratings, `jspdf` receipts |
+| **Hindi / English / Hinglish Voice Agent** | **Implemented & Verified** | Hindi (`hi-IN`) default + `en-IN` + `Hinglish` Web Speech UI, editable transcripts, confirmation parity (manual text fallback if browser lacks Speech API) |
+| **Nutrition Ordering & Daily Tracker** | **Implemented & Verified** | `3,000 / 3,000` documented `ESTIMATED` profiles (`USDA SR Legacy / ICMR-NIN`, auto-populated when sparse), daily goals & manual logs |
+| **Group Order & Bill Splitting** | **Implemented & Verified** | Invite link/code (`GRP-XXXXXX`), independent participant diets, Hamilton integer-paise split (`EQUAL`/`ITEM_BASED`), clamped discounts, simulated payment notice |
+| **Taste Profile, Like/Dislike & Reorder** | **Implemented & Verified** | Persistent `Like`/`Dislike`/`Favorite` toggles & undo across modals, safe Smart Reorder, Compare Dishes, time/weather picks (`Open-Meteo` optional) |
+| **Live 40-Intent Gemini Evaluation** | **Historical `39/40` (`97.5%`)** | Intent `#5` resolved & passing; post-eval deterministic `SPEND_CAP_EXCEEDED` fix tested locally via Vitest while full live rerun awaits Gemini Free Tier daily quota |
+
 ---
 
 ## Screenshots & Demo
@@ -145,6 +166,42 @@ Open `http://localhost:3000` (or the next free port logged by Next.js).
 | `ADMIN_API_KEY` | Optional (Required in prod for admin routes) | Secret token | Required in `x-admin-key` header for merchant/admin order status updates (`POST /api/orders/:id/status`), production order simulation, and nutrition ingestion (`POST /api/nutrition`) |
 | `ENABLE_ORDER_SIMULATOR` | Optional | `false` | When `true` in production, allows authenticated demo order progression via `POST /api/orders/:id/simulate` (disabled by default in production unless `ADMIN_API_KEY` is provided) |
 | `USDA_FDC_API_KEY` | Optional | USDA FDC key | Enables live [USDA FoodData Central](https://fdc.nal.usda.gov/api-guide.html) lookups during `npm run nutrition:enrich` |
+
+---
+
+## Test Logins & Evaluation Access
+
+Twiggy Genie does **not** ship hardcoded static user passwords in the repository or seed database. Reviewers can test any profile cleanly in an incognito browser or via API/MCP in two ways:
+
+1. **Interactive Web UI (`/`)**: Open the app in an incognito window and click **Create Account (Sign Up)** with your chosen email, password (`8+` chars), city, diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergens, and budget.
+2. **Instant Passwordless Evaluation Token (`POST /api/eval/token`)**: Creates a fresh isolated user and returns a signed `Bearer` JWT compatible with `/mcp`, `/api/chat`, and `/api/*` (no extra secret header required):
+
+```bash
+# Example 1: Vegetarian + Peanut-free in Bengaluru (₹500 budget)
+curl -X POST https://adobbi-ai.vercel.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+# Example 2: Jain + Gluten-free in Mumbai
+curl -X POST https://adobbi-ai.vercel.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"jain","allergens":["gluten"],"city":"Mumbai"}'
+
+# Example 3: Non-Veg + Shellfish-free in Chennai
+curl -X POST https://adobbi-ai.vercel.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"nonveg","allergens":["shellfish"],"city":"Chennai"}'
+```
+
+---
+
+## AI Usage Log
+
+| Surface | Model / Provider | Role & Guardrails | Verification |
+| --- | --- | --- | --- |
+| **Runtime Conversational Agent** | Google Gemini API (`@google/genai`, `gemini-3.5-flash-lite`) | Multi-turn intent understanding (English, Hindi, Hinglish) and tool selection over strictly the 8 MCP tools (`src/agent/genie-agent.ts`). Never trusts LLM math/safety directly: backend enforces diet, allergens, closed restaurants, budget caps, prompt-injection sanitization, and 2-step confirmation (`src/agent/guardrails.ts`, `src/lib/commerce-service.ts`). | Verified via `tests/unit/agent-intent-guardrails.test.ts`, `tests/integration/genie-agent.test.ts`, and `evals/run-evals.ts` (`39/40` historical live score) |
+| **Nutritional Dataset Enrichment** | Deterministic recipe estimator (`src/lib/nutrition-providers/indian-recipe-estimator.ts`) + optional USDA FoodData Central (`USDA_FDC_API_KEY`) | Computed all `3,000` dish nutrition rows in `data/dish-nutrition.json` from USDA SR Legacy & ICMR-NIN ingredient references (`ESTIMATED`, never marked `VERIFIED` without authoritative proof). | Verified across all `3,000` dishes in `tests/unit/dataset.test.ts` and `reports/nutrition-enrichment-report.json` |
+| **Engineering & Coding Workflow** | AI coding assistant workflow paired with manual architecture review | Used for iterative scaffolding, test expansion, Vercel deployment debugging, and documentation audits; every edit was independently checked via `npm run typecheck`, `vitest`, `next build`, and git diff audits. | All checks re-executed after edits (`typecheck`, `38/38` unit tests, `33`-route `next build`) |
 
 ---
 
