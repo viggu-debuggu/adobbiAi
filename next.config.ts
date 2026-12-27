@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   transpilePackages: ["@twiggy/shared", "@twiggy/mcp"],
   outputFileTracingRoot: path.resolve(__dirname),
+  outputFileTracingIncludes: {
+    "/api/seed-dishes": ["./data/*.json"],
+  },
 };
 
 export default nextConfig;

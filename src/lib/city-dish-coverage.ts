@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DishRecordSchema, type DishRecord } from "@twiggy/shared";
+import {
+  DishRecordSchema,
+  RestaurantRecordSchema,
+  type DishRecord,
+} from "@twiggy/shared";
 import { NutritionStatus, Prisma, VegType } from "@prisma/client";
 import { prisma } from "./db";
 import { DISH_FALLBACK_IMAGE_URL, normalizeDishBaseName, resolveDishImageUrl } from "./dish-images";
@@ -195,18 +199,16 @@ export async function backfillMissingDishNutrition(): Promise<{
     });
   }
 
-  const batchSize = 100;
-  for (let i = 0; i < pendingPayloads.length; i += batchSize) {
-    const batch = pendingPayloads.slice(i, i + batchSize);
-    await prisma.$transaction(
-      batch.map(({ dishId, payload }) =>
-        prisma.dishNutrition.upsert({
-          where: { dishId },
-          update: payload,
-          create: { dishId, ...payload },
-        })
-      )
-    );
+  const createBatchSize = 500;
+  for (let i = 0; i < pendingPayloads.length; i += createBatchSize) {
+    const batch = pendingPayloads.slice(i, i + createBatchSize);
+    await prisma.dishNutrition.createMany({
+      data: batch.map(({ dishId, payload }) => ({
+        dishId,
+        ...payload,
+      })),
+      skipDuplicates: true,
+    });
   }
 
   return {
@@ -229,10 +231,70 @@ export async function ensureAllDishesInEveryCityAndNutrition(): Promise<{
   totalNutritionRecords: number;
 }> {
   const templates = loadCanonicalBaseDishTemplates();
-  const restaurants = await prisma.restaurant.findMany({
+  let restaurants = await prisma.restaurant.findMany({
     select: { id: true, name: true, city: true, cuisine: true, isOpen: true },
     orderBy: [{ isOpen: "desc" }, { id: "asc" }],
   });
+
+  // If deployed onto an empty fresh PostgreSQL database on Vercel, bootstrap
+  // the official 120 restaurants and 3,000 dishes cleanly in bulk first.
+  if (restaurants.length === 0) {
+    const dataDir = path.resolve(process.cwd(), "data");
+    const rawRestaurants = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "restaurants.json"), "utf-8")
+    ) as unknown[];
+    const rawDishes = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "dishes.json"), "utf-8")
+    ) as unknown[];
+
+    const parsedRestaurants = rawRestaurants.map((r) =>
+      RestaurantRecordSchema.parse(r)
+    );
+    const parsedDishes = rawDishes.map((d) => DishRecordSchema.parse(d));
+
+    await prisma.restaurant.createMany({
+      data: parsedRestaurants.map((r) => ({
+        id: r.id,
+        name: r.name,
+        city: r.city,
+        cuisine: r.cuisine,
+        description: r.description,
+        lat: r.lat,
+        lng: r.lng,
+        rating: r.rating,
+        openHours: r.open_hours,
+        isOpen: r.is_open,
+        priceBand: r.price_band,
+      })),
+      skipDuplicates: true,
+    });
+
+    for (let i = 0; i < parsedDishes.length; i += 500) {
+      const slice = parsedDishes.slice(i, i + 500);
+      await prisma.dish.createMany({
+        data: slice.map((d) => ({
+          id: d.id,
+          restaurantId: d.restaurant_id,
+          name: d.name,
+          vegType: d.veg_type as VegType,
+          jainFriendly: d.jain_friendly,
+          spiceLevel: d.spice_level,
+          allergens: d.allergens,
+          allergensVerified: true,
+          price: d.price,
+          prepMinutes: d.prep_minutes,
+          rating: d.rating,
+          imageUrl: resolveDishImageUrl(d.name),
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    restaurants = await prisma.restaurant.findMany({
+      select: { id: true, name: true, city: true, cuisine: true, isOpen: true },
+      orderBy: [{ isOpen: "desc" }, { id: "asc" }],
+    });
+  }
 
   // Clean up any legacy non-standard DEXP_ experimental seed IDs
   await prisma.dish.deleteMany({ where: { id: { startsWith: "DEXP_" } } });
