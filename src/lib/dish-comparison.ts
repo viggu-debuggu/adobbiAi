@@ -1,5 +1,6 @@
 import { DietPreference } from "@twiggy/shared";
 import type { AuthenticatedUser } from "./auth";
+import { ensureCatalogNutritionPopulatedIfSparse } from "./city-dish-coverage";
 import { prisma } from "./db";
 import { resolveDishImageUrl } from "./dish-images";
 import { DomainError } from "./errors";
@@ -64,6 +65,8 @@ export async function compareDishesForUser(
     maxPrice?: number;
   }
 ): Promise<DishComparisonResult> {
+  await ensureCatalogNutritionPopulatedIfSparse();
+
   const userDiet = (user.preferences?.diet ?? "veg") as DietPreference;
   const userAllergens = user.preferences?.allergens ?? [];
   const city = user.profile?.defaultCity ?? "Bengaluru";

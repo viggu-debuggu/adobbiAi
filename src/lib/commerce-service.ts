@@ -16,6 +16,7 @@ import {
   signAccessToken,
   verifyPassword,
 } from "./auth";
+import { ensureCatalogNutritionPopulatedIfSparse } from "./city-dish-coverage";
 import { prisma } from "./db";
 import { resolveDishImageUrl } from "./dish-images";
 import { DomainError } from "./errors";
@@ -528,6 +529,8 @@ export async function getRestaurantMenu(
   filters: MenuFilters = {},
   user?: AuthenticatedUser | null
 ) {
+  await ensureCatalogNutritionPopulatedIfSparse();
+
   const restaurant = await prisma.restaurant.findUnique({
     where: { id: restaurantId },
     include: {

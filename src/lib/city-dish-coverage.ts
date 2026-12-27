@@ -217,6 +217,43 @@ export async function backfillMissingDishNutrition(): Promise<{
   };
 }
 
+let nutritionAutoSeedPromise: Promise<void> | null = null;
+
+/**
+ * Automatically populates documented USDA/ICMR nutrition profiles into PostgreSQL
+ * if a deployed catalog has dishes with zero (or sparse <250/500+) nutrition rows.
+ * Preserves intentionally null/UNAVAILABLE test fixtures when the catalog is already enriched.
+ */
+export async function ensureCatalogNutritionPopulatedIfSparse(): Promise<void> {
+  if (nutritionAutoSeedPromise) {
+    return nutritionAutoSeedPromise;
+  }
+
+  const [totalDishes, totalNutrition] = await Promise.all([
+    prisma.dish.count(),
+    prisma.dishNutrition.count({
+      where: { verificationStatus: { in: ["VERIFIED", "ESTIMATED"] } },
+    }),
+  ]);
+
+  if (totalDishes === 0) return;
+  if (totalNutrition > 0 && !(totalDishes >= 500 && totalNutrition < 250)) {
+    return;
+  }
+
+  nutritionAutoSeedPromise = (async () => {
+    try {
+      await backfillMissingDishNutrition();
+    } catch (err) {
+      console.error("Automatic catalog nutrition backfill failed:", err);
+    } finally {
+      nutritionAutoSeedPromise = null;
+    }
+  })();
+
+  return nutritionAutoSeedPromise;
+}
+
 /**
  * Ensures all 46 canonical base dish varieties exist in an open restaurant
  * in every city in PostgreSQL, complete with verified dish images and full nutrition profiles.

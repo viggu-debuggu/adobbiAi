@@ -7,7 +7,8 @@ const nextConfig: NextConfig = {
   transpilePackages: ["@twiggy/shared", "@twiggy/mcp"],
   outputFileTracingRoot: path.resolve(__dirname),
   outputFileTracingIncludes: {
-    "/api/seed-dishes": ["./data/*.json"],
+    "/api/**/*": ["./data/*.json"],
+    "/mcp": ["./data/*.json"],
   },
 };
 
