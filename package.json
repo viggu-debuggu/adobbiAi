@@ -1,6 +1,7 @@
 {
   "name": "twiggy-genie",
   "version": "0.1.0",
+  "homepage": "https://adobbi-ai.vercel.app/",
   "private": true,
   "workspaces": [
     "packages/*"

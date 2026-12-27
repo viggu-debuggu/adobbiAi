@@ -37,8 +37,8 @@ Deploy Twiggy Genie as a **single Next.js monolith deployment** on Vercel. The r
 - **Framework Preset**: `Next.js`
 - **Install Command**: `npm install` *(runs `postinstall: "prisma generate"` cleanly)*
 - **Build Command**: `npm run build` *(`prisma generate && next build`)*
-- **Public App URL**: `https://<your-vercel-domain>`
-- **Public MCP Endpoint**: `https://<your-vercel-domain>/mcp` *(authenticated via `Authorization: Bearer <TOKEN>` from `/api/eval/token` or `/api/auth/login`)*
+- **Public App URL**: `https://adobbi-ai.vercel.app/`
+- **Public MCP Endpoint**: `https://adobbi-ai.vercel.app/mcp` *(authenticated via `Authorization: Bearer <TOKEN>` from `/api/eval/token` or `/api/auth/login`)*
 - **Function Runtime & Timeout**: `src/app/api/chat/route.ts` and `src/app/mcp/route.ts` explicitly export `runtime = "nodejs"` and `maxDuration = 60` (compatible with Vercel Hobby/Pro plans).
 
 ### Managed PostgreSQL Migration & One-Time Seeding

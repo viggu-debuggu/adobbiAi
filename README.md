@@ -10,11 +10,13 @@
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-orange)](https://modelcontextprotocol.io/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-adobbi--ai.vercel.app-FF5A1F?logo=vercel)](https://adobbi-ai.vercel.app/)
 
 Twiggy Genie is a full-stack AI food ordering platform where users discover meals, manage carts, preview totals, confirm orders, and track or cancel deliveries through a Gemini-powered chat assistant (`Genie`) and an authenticated Model Context Protocol (`/mcp`) server. Every dietary rule, allergen restriction, restaurant opening check, price calculation, and order confirmation invariant is enforced in shared backend TypeScript/PostgreSQL code—never left solely to LLM prompts.
 
-- **Live Deployment (Incognito-Ready):** `https://adobbi-ai.vercel.app`
-- **Public MCP Endpoint:** `https://adobbi-ai.vercel.app/mcp` *(requires `Authorization: Bearer <TOKEN>`)*
+- **Live Deployment (Incognito-Ready):** [https://adobbi-ai.vercel.app/](https://adobbi-ai.vercel.app/)
+- **Public MCP Endpoint:** [https://adobbi-ai.vercel.app/mcp](https://adobbi-ai.vercel.app/mcp) *(requires `Authorization: Bearer <TOKEN>`)*
+- **Health Check:** [https://adobbi-ai.vercel.app/api/health](https://adobbi-ai.vercel.app/api/health)
 
 ---
 
@@ -264,8 +266,9 @@ npm run eval
 
 Twiggy Genie deploys cleanly on **Vercel as a single Next.js application from repository root `.`** (do not use multi-service `vercel.json`; `@twiggy/mcp` is an internal workspace library transpiled by Next.js and `/mcp` is exposed directly by `src/app/mcp/route.ts`).
 
+- **Live Production URL**: [https://adobbi-ai.vercel.app/](https://adobbi-ai.vercel.app/)
 - **Vercel Settings**: Root Directory `.`, Framework Preset `Next.js`, `postinstall: "prisma generate"`, `runtime = "nodejs"` + `maxDuration = 60` on `/api/chat` and `/mcp`, and pooled managed PostgreSQL `DATABASE_URL`.
-- **Public MCP Endpoint**: `https://<your-vercel-domain>/mcp` (`Authorization: Bearer <TOKEN>` via `/api/eval/token`).
+- **Public MCP Endpoint**: [https://adobbi-ai.vercel.app/mcp](https://adobbi-ai.vercel.app/mcp) (`Authorization: Bearer <TOKEN>` via `/api/eval/token`).
 - **Database One-Time Setup** *(run separately with a direct PostgreSQL URL, never during every deploy)*: `npx prisma migrate deploy`, `npm run db:seed`, `npm run nutrition:enrich`.
 - **Serverless SSE Note**: `POST /mcp` and `DELETE /mcp` are fully serverless-safe via `mcp_sessions`; long-lived SSE streams (`GET /mcp`, `/api/orders/[id]/stream`) are bounded by function execution duration and use UI HTTP polling fallbacks cleanly.
 
