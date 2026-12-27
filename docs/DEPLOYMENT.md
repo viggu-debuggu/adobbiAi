@@ -30,13 +30,13 @@ Configure these server-side environment variables in your hosting provider (neve
 
 ## 3. Vercel Single-Project Deployment (Recommended)
 
-Deploy Twiggy Genie as a **single Next.js monolith deployment** on Vercel — do **not** configure a multi-service `vercel.json`. `@twiggy/mcp` and `@twiggy/shared` remain internal npm workspace libraries bundled automatically via `next.config.ts` (`transpilePackages`).
+Deploy Twiggy Genie as a **single Next.js monolith deployment** on Vercel. The root [`vercel.json`](../vercel.json) pins the single Next.js application (`framework: "nextjs"`, `installCommand: "npm install"`, `buildCommand: "npm run build"`) without any multi-service split, so Vercel does not misdetect `packages/mcp` or a nonexistent `app/` directory as separate services. `@twiggy/mcp` and `@twiggy/shared` remain internal npm workspace libraries bundled automatically via `next.config.ts` (`transpilePackages`), and `prisma/schema.prisma` includes `binaryTargets = ["native", "rhel-openssl-3.0.x"]` for Vercel's Linux serverless runtime.
 
 ### Exact Vercel Dashboard Settings
 - **Root Directory**: `.` *(leave blank / repository root; never set to `app` or `packages/mcp`)*
 - **Framework Preset**: `Next.js`
 - **Install Command**: `npm install` *(runs `postinstall: "prisma generate"` cleanly)*
-- **Build Command**: `npm run build` *(`next build`)*
+- **Build Command**: `npm run build` *(`prisma generate && next build`)*
 - **Public App URL**: `https://<your-vercel-domain>`
 - **Public MCP Endpoint**: `https://<your-vercel-domain>/mcp` *(authenticated via `Authorization: Bearer <TOKEN>` from `/api/eval/token` or `/api/auth/login`)*
 - **Function Runtime & Timeout**: `src/app/api/chat/route.ts` and `src/app/mcp/route.ts` explicitly export `runtime = "nodejs"` and `maxDuration = 60` (compatible with Vercel Hobby/Pro plans).
